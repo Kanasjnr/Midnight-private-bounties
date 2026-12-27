@@ -34,7 +34,7 @@ import {
   testTokenZkConfigPath,
   Status,
 } from '../../contract/index.js';
-import { assertImmutable, deployImmutable } from '../../contract/deploy.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 import {
   createBountyPrivateState,
   randomScalar,
@@ -130,7 +130,7 @@ describe(`bounty_signed_record on ${config.networkId}`, () => {
       args: [color.bytes, MIN_REWARD, MIN_WINDOW],
     });
     address = bounty.deployTxData.public.contractAddress;
-    await assertImmutable(alice.prov, address); // on chain, nobody can change it
+    await assertSafeBoard(alice.prov, CompiledBountySignedRecordContract, address); // on chain, nobody can change it
 
     const keys = encryptionKeys(alice.wallet, bob.wallet);
     for (const [to, amount] of [[alice, REWARD], [bob, STAKE]] as const) {

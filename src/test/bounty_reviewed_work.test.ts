@@ -55,7 +55,7 @@ import {
   type BountyReviewedWorkLedger,
   type Terms,
 } from '../../contract/index.js';
-import { assertImmutable, deployImmutable } from '../../contract/deploy.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 import { createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 import { posterKeyFor } from '../../contract/keys.js';
 
@@ -230,7 +230,7 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
       args: [color.bytes, MIN_REWARD, MIN_WINDOW, SLACK, COLLECT],
     });
     address = work.deployTxData.public.contractAddress;
-    await assertImmutable(alice.prov, address); // on chain, nobody can change it
+    await assertSafeBoard(alice.prov, CompiledBountyReviewedWorkContract, address); // on chain, nobody can change it
     logger.info(`token ${tokenAddress}, reviewed-work contract ${address}`);
 
     // Alice funds the rewards. Bob brings a small coin of his own to collect

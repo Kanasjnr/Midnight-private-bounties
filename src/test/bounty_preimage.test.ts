@@ -49,7 +49,7 @@ import {
 } from '../../contract/index.js';
 import { createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 import { posterKeyFor } from '../../contract/keys.js';
-import { assertImmutable, deployImmutable } from '../../contract/deploy.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
 
@@ -184,7 +184,7 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
       args: [color.bytes, MIN_REWARD, MIN_WINDOW],
     });
     address = bounty.deployTxData.public.contractAddress;
-    await assertImmutable(alice.prov, address); // on chain, nobody can change it
+    await assertSafeBoard(alice.prov, CompiledBountyPreimageContract, address); // on chain, nobody can change it
     logger.info(`token ${tokenAddress}, bounty contract ${address}`);
 
     const keys = encryptionKeys(alice.wallet, bob.wallet, charlie.wallet);

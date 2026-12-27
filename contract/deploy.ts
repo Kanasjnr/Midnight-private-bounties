@@ -20,11 +20,13 @@ import {
 import {
   ContractDeploy,
   ContractMaintenanceAuthority,
+  ContractOperation,
   ContractState,
   Intent,
   Transaction,
   type UnprovenTransaction,
 } from '@midnightntwrk/midnight-js-protocol/v9';
+import { ContractExecutable } from '@midnightntwrk/midnight-js-protocol/v9/compact-js';
 import { LedgerTransaction, SucceedEntirely } from '@midnightntwrk/midnight-js-types';
 
 /** The authority nobody can use. */
@@ -37,19 +39,51 @@ export function isImmutable(state: { maintenanceAuthority: { committee: readonly
 }
 
 /**
- * Throws unless the contract at `address` is immutable. Check it before
- * joining a board: an empty committee can never be replaced, so once is enough.
+ * Why rewards on a contract wouldn't be safe, or null if they would. A deployer
+ * writes the whole deploy, so nothing in it can be assumed: besides an upgrade
+ * key, it can carry an extra circuit that spends the escrow, or a second
+ * verifier key under a circuit's older version. findDeployedContract notices
+ * neither, as it only compares the current key of the circuits it is given.
  */
-export async function assertImmutable(
+export function boardError(state: ContractState, circuits: readonly string[]): string | null {
+  if (!isImmutable(state)) return "Whoever deployed this board can still change its rules, so rewards on it aren't safe.";
+  const names = state.operations();
+  if (names.length !== circuits.length || !circuits.every((c) => names.includes(c))) {
+    return "This board's circuits aren't the ones this app knows, so rewards on it aren't safe.";
+  }
+  for (const c of circuits) {
+    const deployed = state.operation(c)!;
+    const expected = new ContractOperation();
+    if (deployed.verifierKey !== undefined) expected.verifierKey = deployed.verifierKey;
+    if (!sameBytes(expected.serialize(), deployed.serialize())) {
+      return `This board's ${c} circuit has a second verifier key, so rewards on it aren't safe.`;
+    }
+  }
+  return null;
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Throws unless the contract at `address` has exactly the circuits of
+ * `compiledContract` and nobody can change them. Call it before
+ * findDeployedContract, which then checks the verifier keys themselves. Once is
+ * enough, because an immutable contract stays that way. Returns the public
+ * state, for the caller to check the contract's own settings.
+ */
+export async function assertSafeBoard(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   providers: { publicDataProvider: { queryContractState: (address: string) => Promise<any> } },
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  compiledContract: any,
   address: string,
-): Promise<void> {
+) {
   const read = await providers.publicDataProvider.queryContractState(address);
   if (read === null) throw new Error('No contract at this address');
-  if (!isImmutable(read.contractState.deserialize({ v9: ContractState }))) {
-    throw new Error("Whoever deployed this board can still change its rules, so rewards on it aren't safe. Join one deployed with this app.");
-  }
+  const state: ContractState = read.contractState.deserialize({ v9: ContractState });
+  const error = boardError(state, ContractExecutable.make(compiledContract).getProvableCircuitIds() as string[]);
+  if (error !== null) throw new Error(error);
+  return state.data;
 }
 
 /** A deploy transaction for `initialState`, with its authority emptied. */
@@ -91,10 +125,34 @@ export async function deployImmutable(
   const result = await submitTx(providers, { unprovenTx: LedgerTransaction.seal('v9', 'Unproven', tx) });
   if (result.status !== SucceedEntirely) throw new Error(`The deploy of ${address} failed: ${result.status}`);
 
-  const privateState =
-    options.privateStateId === undefined
-      ? {}
-      : { privateStateId: options.privateStateId, initialPrivateState: draft.private.initialPrivateState };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return (findDeployedContract as any)(providers, { compiledContract: options.compiledContract, contractAddress: address, ...privateState });
+  // The board exists from here on, so nothing below may lose its address.
+  const { privateStateId } = options;
+  try {
+    if (privateStateId !== undefined) {
+      await providers.privateStateProvider.forContract(address).set(privateStateId, draft.private.initialPrivateState);
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return await retry<any>(() =>
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (findDeployedContract as any)(providers, {
+        compiledContract: options.compiledContract,
+        contractAddress: address,
+        ...(privateStateId === undefined ? {} : { privateStateId }),
+      }),
+    );
+  } catch (cause) {
+    throw new Error(`The contract is live at ${address}, but opening it failed. Join it by that address instead of deploying again.`, { cause });
+  }
+}
+
+/** Tries `run` three times, waiting two seconds in between. */
+async function retry<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (attempt === 3) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
 }
