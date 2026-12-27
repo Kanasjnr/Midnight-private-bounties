@@ -12,7 +12,7 @@ import {
   CompactTypeVector,
   encodeContractAddress,
   persistentHash,
-} from '@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime';
+} from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
 import { Contract, ledger, pureCircuits, Status, type Terms } from '../../contract/managed/bounty_reviewed_work/contract/index.js';
 import { bountyWitnesses, createBountyPrivateState, randomScalar } from '../../contract/witnesses.js';
 
