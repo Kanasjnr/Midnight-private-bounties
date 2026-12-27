@@ -27,8 +27,8 @@ import {
   findDeployedContract,
   submitCallTx,
   type FoundContract,
-} from "@midnight-ntwrk/midnight-js-contracts";
-import { CompiledContract } from "@midnight-ntwrk/midnight-js-protocol/v9/compact-js";
+} from "@midnightntwrk/midnight-js-contracts";
+import { CompiledContract } from "@midnightntwrk/midnight-js-protocol/v9/compact-js";
 import {
   CompactTypeBytes,
   CompactTypeVector,
@@ -39,9 +39,9 @@ import {
   persistentHash,
   rawTokenType,
   type ContractAddress,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { createShieldedCoinInfo } from "@midnight-ntwrk/midnight-js-protocol/v9";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { createShieldedCoinInfo } from "@midnightntwrk/midnight-js-protocol/v9";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import { Contract as TestTokenContractClass } from "../../../contract/managed/test_token/contract/index.js";
 import { Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";

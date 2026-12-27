@@ -1,7 +1,7 @@
 // Posting a factor or signed-record bounty. Like the preimage form: details,
 // then a review of exactly what goes on chain, then one signed transaction.
 import { useState } from "react";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { DETAILS_MAX, parseAmount, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
 import { amount, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";

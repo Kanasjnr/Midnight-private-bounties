@@ -121,13 +121,13 @@ different origin, so keys made on one page don't show on the other.
 
 ## Run
 
-It runs inside a checkout of midnight-examples on its Ledger 9 stack (npm, compiler 0.36.0,
-Midnight.js 5). `app/` isn't covered by that repo's workspace globs, so add `"examples/*/app"` to
+It runs inside a checkout of midnight-examples on its Ledger 9 stack (npm, compiler 0.37.0,
+Midnight.js 6). `app/` isn't covered by that repo's workspace globs, so add `"examples/*/app"` to
 the root `package.json` workspaces there and run `npm install` (CI does the same). Then:
 
 ```bash
 npm run compile -w @midnight-ntwrk/example-private-bounties     # contracts, with keys
-cd examples/private-bounties && npm run proof:up                 # proof server 9.0.0
+cd examples/private-bounties && npm run proof:up                 # proof server 9.0.2
 npm run dev -w @midnight-ntwrk/example-private-bounties-app     # http://localhost:5174
 ```
 

@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Eye, Lock, Search } from "lucide-react";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { workCircuits } from "~/midnight/work-api";
 import { useWallet } from "@/hooks/use-wallet";
 import { NETWORK_IDS } from "@/providers/wallet-context";

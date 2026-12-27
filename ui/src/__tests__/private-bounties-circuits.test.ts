@@ -14,15 +14,15 @@
 // check ignores it.
 import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { FinalizedCallTxData } from "@midnight-ntwrk/midnight-js-contracts";
+import type { FinalizedCallTxData } from "@midnightntwrk/midnight-js-contracts";
 import {
   createCircuitContext,
   createConstructorContext,
   sampleContractAddress,
   type CircuitContext,
   type CircuitResults,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, witnesses } from "../../../contract/witnesses.js";
 import {

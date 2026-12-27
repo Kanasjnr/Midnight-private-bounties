@@ -10,7 +10,7 @@ import {
   createConstructorContext,
   sampleContractAddress,
   type CircuitContext,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import * as Signed from "../../../contract/managed/bounty_signed_record/contract/index.js";
 import { posterKeyFor } from "../../../contract/keys.js";

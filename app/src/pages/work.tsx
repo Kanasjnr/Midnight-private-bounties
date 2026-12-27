@@ -4,7 +4,7 @@
 // reward; the arbiter can overturn a rejection. Every button is gated by
 // workActionError, which mirrors the circuit's asserts.
 import { useMemo, useState, type ReactNode } from "react";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { generateSecretKey } from "nostr-tools/pure";
 import { useWallet } from "@/hooks/use-wallet";
 import { amount, dateTime, short, span } from "~/lib/format";

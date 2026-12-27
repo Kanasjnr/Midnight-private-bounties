@@ -3,11 +3,11 @@
 // midnight-js runs every call and deploy as the same four steps:
 // proofProvider.proveTx, walletProvider.balanceTx, midnightProvider.submitTx,
 // then publicDataProvider.watchForTxData until the block is final
-// (submitTxCore in @midnight-ntwrk/midnight-js-contracts 4.1.1). `instrument`
+// (submitTxCore in @midnightntwrk/midnight-js-contracts 4.1.1). `instrument`
 // wraps those providers so each step reports itself, which is how the tray
 // knows a call is proving, waiting on the wallet or waiting for a block.
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
-import type { MidnightProvider, ProofProvider, WalletProvider } from "@midnight-ntwrk/midnight-js-types";
+import type { MidnightProvider, ProofProvider, WalletProvider } from "@midnightntwrk/midnight-js-types";
 import { errorMessage } from "@/lib/errors";
 
 export const PHASES = ["preparing", "proving", "wallet", "sending", "confirming"] as const;

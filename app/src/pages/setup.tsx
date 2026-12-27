@@ -2,7 +2,7 @@
 // each checked live. Browsing needs none of them once a board is joined.
 import { useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
-import { toHex, validatePassword } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex, validatePassword } from "@midnightntwrk/midnight-js-utils";
 import { useWallet } from "@/hooks/use-wallet";
 import { errorMessage } from "@/lib/errors";
 import { DEFAULT_PROOF_SERVER_URL } from "@/midnight/providers";

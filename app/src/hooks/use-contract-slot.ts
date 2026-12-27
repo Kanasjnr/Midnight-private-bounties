@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { combineLatest, defer, map, type Observable } from "rxjs";
 import { errorMessage } from "@/lib/errors";
-import type { PublicDataProvider } from "@midnight-ntwrk/midnight-js-types";
+import type { PublicDataProvider } from "@midnightntwrk/midnight-js-types";
 import type { PrivateBountiesPrivateState } from "@/midnight/contract";
 import type { ContractProviders } from "@/midnight/providers";
 import { useMidnightProviders } from "@/providers/midnight-providers";

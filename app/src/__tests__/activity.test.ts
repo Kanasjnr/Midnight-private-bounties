@@ -4,7 +4,7 @@
 // factor contract: a post, then a solve, read back as two events naming the
 // bounty, with the oldest state only as context.
 import { describe, expect, it } from "vitest";
-import { createCircuitContext, createConstructorContext, sampleContractAddress } from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
+import { createCircuitContext, createConstructorContext, sampleContractAddress } from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { witnesses } from "../../../contract/witnesses.js";

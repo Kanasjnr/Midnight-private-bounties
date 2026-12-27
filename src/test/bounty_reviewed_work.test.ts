@@ -16,7 +16,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { deployContract, submitCallTx } from '@midnight-ntwrk/midnight-js-contracts';
+import { deployContract, submitCallTx } from '@midnightntwrk/midnight-js-contracts';
 import {
   CompactTypeBytes,
   CompactTypeVector,
@@ -24,7 +24,7 @@ import {
   encodeCoinPublicKey,
   encodeContractAddress,
   persistentHash,
-} from '@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime';
+} from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
 import {
   encryptionKeys,
   freshCoin,
@@ -37,7 +37,7 @@ import {
   type TokenColor,
 } from './coins.js';
 import { assertNotInPublicState } from './sim.js';
-import type { EnvironmentConfiguration } from '@midnight-ntwrk/testkit-js';
+import type { EnvironmentConfiguration } from '@midnightntwrk/testkit-js';
 import pino from 'pino';
 import { WebSocket } from 'ws';
 
