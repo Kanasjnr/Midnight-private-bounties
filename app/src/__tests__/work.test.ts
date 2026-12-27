@@ -12,8 +12,8 @@ import {
   sampleContractAddress,
   type CircuitContext,
   type CircuitResults,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { Contract, ledger, pureCircuits } from "../../../contract/managed/bounty_reviewed_work/contract/index.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { witnesses } from "../../../contract/witnesses.js";

@@ -32,7 +32,7 @@ export default defineConfig({
     exclude: [
       "@midnight-ntwrk/ledger-v8",
       "@midnight-ntwrk/onchain-runtime-v3",
-      "@midnight-ntwrk/midnight-js-protocol",
+      "@midnightntwrk/midnight-js-protocol",
     ],
   },
   server: {

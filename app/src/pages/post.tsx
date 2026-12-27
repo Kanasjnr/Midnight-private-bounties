@@ -16,7 +16,7 @@ import {
   postTime,
   TITLE_MAX,
 } from "@/midnight/private-bounties-api";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { amount, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import { go, href } from "~/router";

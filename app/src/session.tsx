@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { combineLatest, defer, map } from "rxjs";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useDeployment, type Deployment } from "@/hooks/use-deployment";
 import { useWallet } from "@/hooks/use-wallet";
 import type { WalletBalances } from "@/hooks/use-wallet-balances";

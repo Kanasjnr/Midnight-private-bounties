@@ -3,7 +3,7 @@
 // the passphrase, plus the board code and token address so a new browser knows
 // what to join. Losing the private state loses the keys that read answers and
 // claim refunds, and nobody can recover them, so this file is the only copy.
-import type { PrivateStateExport, PrivateStateProvider, SigningKeyExport } from "@midnight-ntwrk/midnight-js-types";
+import type { PrivateStateExport, PrivateStateProvider, SigningKeyExport } from "@midnightntwrk/midnight-js-types";
 import { PRIVATE_STATE_ID } from "@/midnight/contract";
 
 export const BACKUP_KIND = "private-bounties/backup";

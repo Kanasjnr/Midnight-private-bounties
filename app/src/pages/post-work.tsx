@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { DETAILS_MAX, parseAmount, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { amount, dateTime, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import { postWork, termsError } from "~/midnight/work-api";
