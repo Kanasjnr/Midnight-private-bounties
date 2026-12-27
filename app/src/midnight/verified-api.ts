@@ -32,6 +32,7 @@ import {
   MAX_OPEN,
   COMMIT_DELAY,
   assertCommitDelay,
+  assertTimeToSubmit,
   commitTo,
   newPrivateState,
   posterPseudonym,
@@ -137,8 +138,10 @@ export function schemaName(tag: bigint): string | null {
   const bytes: number[] = [];
   for (let x = tag; x > 0n; x >>= 8n) bytes.unshift(Number(x & 0xffn));
   try {
-    // Shown inside sentences about what a proof checks, so nothing hidden may reorder them.
-    return cleanTitle(new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes)));
+    // Shown inside sentences about what a proof checks. A name with hidden
+    // characters isn't shown at all: cleaned up, it could pass for another type.
+    const name = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+    return name !== "" && cleanTitle(name) === name ? name : null;
   } catch {
     return null;
   }
@@ -389,6 +392,7 @@ export async function submitTemplate(
   const write = async (s: PrivateBountiesPrivateState) => {
     await providers.privateStateProvider.forContract(address).set(PRIVATE_STATE_ID, s);
   };
+  assertTimeToSubmit(v.deadline);
   let submit = () => (contract as FoundContract<SignedContract>).callTx.submit(v.id, freshCoin(colorHex, 0n));
   if (v.template === "factor") {
     const factor = contract as FoundContract<FactorContract>;
@@ -403,11 +407,13 @@ export async function submitTemplate(
     );
     submit = () => factor.callTx.submit(v.id, freshCoin(colorHex, 0n), usableAt) as never;
   }
-  await write({ ...base, answer, signature });
+  const now = await readTemplateState(providers, address);
+  if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
+  await write({ ...now, answer, signature });
   try {
     return await submit();
   } finally {
-    await write({ ...base, answer: NO_ANSWER, signature: NO_SIGNATURE });
+    await write({ ...now, answer: NO_ANSWER, signature: NO_SIGNATURE });
   }
 }
 

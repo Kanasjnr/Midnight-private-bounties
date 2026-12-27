@@ -247,7 +247,7 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
         await vi.runAllTimersAsync();
         return done;
       };
-      await expect(solve(at + 200n)).rejects.toThrow(/enough time left/);
+      await expect(solve(at + 700n)).rejects.toThrow(/enough time left/);
       expect(commitFn).not.toHaveBeenCalled();
       const usableAt = await solve();
       expect(usableAt).toBeGreaterThanOrEqual(at + COMMIT_DELAY);

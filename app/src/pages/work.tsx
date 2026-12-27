@@ -16,6 +16,7 @@ import {
   checkedPosterKey,
   claim,
   collect,
+  endsAt,
   contributorPseudonym,
   makeApplication,
   openApplication,
@@ -41,7 +42,7 @@ import { Loading } from "~/pages/board";
 import { Amount, Button, Chip, CopyButton, Facts, Field, Input, LinkButton, Panel, Prose, StatusText, Textarea, Visibility } from "~/components/ui";
 import { WalletGate } from "~/components/wallet-gate";
 import { canBrowse } from "~/midnight/read-only";
-import { ChatBox, contactId, useChannel, useInbox, type Inbound } from "~/components/chat";
+import { ChatBox, contactId, contactPin, pinFor, useChannel, useInbox, whoIs, type Inbound } from "~/components/chat";
 import { applicationEvent, contactKey, inboxTag } from "~/midnight/chat";
 import { send } from "~/lib/relays";
 import { useLocalSet, useLocalValue } from "~/hooks/use-local-value";
@@ -406,7 +407,7 @@ function ContributorSteps({ v }: { v: WorkView }) {
     return (
       <Section title="Deliver">
         <p className="m-0 text-muted">
-          It's yours: <Countdown deadline={v.until} before="deliver within" after="the delivery window ended" />. Submit a link to the work. It's encrypted
+          It's yours: <Countdown deadline={endsAt(v)} before="deliver within" after="the delivery window ended" />.{v.notice !== null && " The poster cut this short: after that, anyone can reopen it."} Submit a link to the work. It's encrypted
           so only the poster can read it, and their review window starts when it lands.
         </p>
         <Field id="link" label="Link to the work" aside={`${bytes}/124 bytes`}>
@@ -470,10 +471,11 @@ function PosterActions({ v }: { v: WorkView }) {
         <Section title="Someone is working on it">
           <p className="m-0 text-muted">
             Assigned to <span className="font-mono text-fg-2">{short(toHex(state.works.lookup(v.id).contributor), 6, 4)}</span>, a pseudonym for this bounty
-            only. <Countdown deadline={v.until} before="They have" after="Their window ended" />
-            {v.terms.firstToClaim && ". If it's going nowhere you can cut it short: they keep at least " + span(state.slack) + " to deliver, then anyone can reopen it."}
+            only. <Countdown deadline={endsAt(v)} before="They have" after="Their window ended" />
+            {v.terms.firstToClaim && v.notice !== null && ". You gave notice: after that, anyone can reopen it."}
+            {v.terms.firstToClaim && v.notice === null && ". If it's going nowhere you can cut it short: they keep at least " + span(state.slack) + " to deliver, then anyone can reopen it."}
           </p>
-          {v.terms.firstToClaim && (
+          {v.terms.firstToClaim && v.notice === null && (
             <div>
               <Act v={v} a="release" variant="ghost" label="Give notice" call={() => release(contract, v, state, now)} />
             </div>
@@ -567,7 +569,7 @@ function Applications({ v }: { v: WorkView }) {
   };
 
   const all = inbox ?? [];
-  const extra = pasted && !all.some((a) => a.pseudonym.join(",") === pasted.pseudonym.join(",")) ? [{ ...pasted, at: Date.now() }] : [];
+  const extra = pasted && !all.some((a) => pinFor(a) === pinFor(pasted)) ? [{ ...pasted, at: Date.now() }] : [];
 
   return (
     <Section title="Applications">
@@ -609,12 +611,10 @@ function PosterMessages({ v }: { v: WorkView }) {
   const inbox = useInboxFor(v);
   const assigned = v.status !== WorkStatus.OPEN ? toHex(work.state!.works.lookup(v.id).contributor) : null;
   const [pinned] = useLocalValue(contactPin(work.address, v.idHex));
-  const claims = (inbox ?? []).filter((a) => toHex(a.pseudonym) === assigned);
-  // The assigned pseudonym is public, so anyone can write under it. The
-  // contributor is the one whose key was remembered when they were assigned.
-  const isContributor = (a: Inbound) => toHex(a.pseudonym) === assigned && (pinned ? contactId(a.contact) === pinned : claims.length === 1);
-  const unsure = !pinned && claims.length > 1;
-  const list = (inbox ?? []).filter((a) => !pinned || toHex(a.pseudonym) !== assigned || isContributor(a)).sort((a, b) => Number(isContributor(b)) - Number(isContributor(a)));
+  const who = (a: Inbound) => whoIs(a, inbox ?? [], assigned, pinned);
+  const isContributor = (a: Inbound) => who(a) === "contributor";
+  const unsure = (inbox ?? []).some((a) => who(a) === "unsure");
+  const list = (inbox ?? []).filter((a) => who(a) !== "impostor").sort((a, b) => Number(isContributor(b)) - Number(isContributor(a)));
   if (inbox === null || list.length === 0) return null;
   return (
     <Section title="Messages">
@@ -625,9 +625,6 @@ function PosterMessages({ v }: { v: WorkView }) {
     </Section>
   );
 }
-
-/** Where the assigned contributor's chat key is remembered. It's a public key, so browser storage is fine. */
-const contactPin = (address: string | null, idHex: string) => `private-bounties-app:contributor:${address}:${idHex}`;
 
 function Contact({ v, a, assignable, contributor = false }: { v: WorkView; a: Inbound; assignable: boolean; contributor?: boolean }) {
   const { work, now } = useSession();
@@ -658,7 +655,10 @@ function Contact({ v, a, assignable, contributor = false }: { v: WorkView; a: In
       {a.plan && <Prose text={cleanDetails(a.plan)} />}
       {!intro && <span className="text-[13px] text-faint">The name and links are what they wrote; nothing here checks them.</span>}
       <div className="flex flex-wrap items-center gap-3">
-        {assignable && <Act v={v} a="assign" label="Assign them" call={() => assign(work.contract!, v, a.pseudonym, now).then((r) => (pin(contactId(a.contact)), r))} />}
+        {assignable && <Act v={v} a="assign" label="Assign them" call={() => {
+              pin(pinFor(a)); // first, in case the tab closes before the call returns
+              return assign(work.contract!, v, a.pseudonym, now);
+            }} />}
         <Button variant="ghost" onClick={() => setOpen(!open)}>
           {open ? "Hide chat" : "Chat"}
         </Button>

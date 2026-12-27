@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { pureCircuits } from "@/midnight/contract";
 import { useMidnightProviders } from "@/providers/midnight-providers";
-import {
+import { COMMIT_LANDING,
   actionError,
   encodeAnswer,
   readAnswer,
@@ -259,7 +259,7 @@ function SolverView({ b }: { b: BountyView }) {
             </p>
           )}
           <p className="m-0 text-sm text-faint">
-            It takes two approvals in your wallet, about {span(state.commitDelay + 120n)} apart: first you commit to your answer without
+            It takes two approvals in your wallet, about {span(state.commitDelay + COMMIT_LANDING)} apart: first you commit to your answer without
             showing it, then you submit it. That's what stops the poster from reading your answer on its way in and claiming the
             reward first. Keep this tab open. You only need DUST for the fees.
           </p>

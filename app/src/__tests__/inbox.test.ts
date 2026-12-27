@@ -2,6 +2,7 @@
 //
 // The assigned contributor's pseudonym is public, so a stranger can send an
 // application under it. It must not replace the real contributor's (third audit).
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { expect, it, vi } from "vitest";
 import { generateSecretKey } from "nostr-tools/pure";
 
@@ -14,7 +15,7 @@ vi.mock("~/lib/relays", () => ({
 import { posterKeyFor } from "../../../contract/keys.js";
 import { randomScalar } from "../../../contract/witnesses.js";
 import { newPrivateState } from "@/midnight/private-bounties-api";
-import { contactId, inboxStore } from "~/components/chat";
+import { contactId, inboxStore, pinFor, whoIs, type Inbound } from "~/components/chat";
 import { applicationEvent, contactKey, inboxTag, publicKeyOf } from "~/midnight/chat";
 import { contributorPseudonym, makeApplication, type WorkLedger, type WorkView } from "~/midnight/work-api";
 
@@ -40,4 +41,16 @@ it("keeps the contributor's entry when somebody else writes under their pseudony
   relay.changed();
   await vi.waitFor(() => expect(store.get()).toHaveLength(2));
   expect(store.get()!.map((a) => contactId(a.contact))).toContain(contactId(publicKeyOf(real)));
+});
+
+it("goes by the key remembered when the contributor was assigned", () => {
+  const entry = (byte: number): Inbound => ({ pseudonym: new Uint8Array(32).fill(byte), contact: publicKeyOf(randomScalar()) }) as Inbound;
+  const [ada, stranger, next] = [entry(1), entry(1), entry(2)];
+  const all = [ada!, stranger!, next!];
+  const assigned = toHex(ada!.pseudonym);
+  const pin = pinFor(ada!);
+  expect(all.map((a) => whoIs(a, all, assigned, pin))).toEqual(["contributor", "impostor", "other"]);
+  expect(all.map((a) => whoIs(a, all, assigned, null))).toEqual(["unsure", "unsure", "other"]);
+  // Reassigned: the old key says nothing about the new contributor.
+  expect(whoIs(next!, all, toHex(next!.pseudonym), pin)).toBe("contributor");
 });

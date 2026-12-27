@@ -298,7 +298,7 @@ function DustStep() {
 }
 
 function BoardStep() {
-  const { deployment, token, canMint, tokenProviders, deployToken, mint, rewardBalance, state, work, templates } = useSession();
+  const { deployment, token, canMint, tokenProviders, deployToken, mint, rewardBalance, state, work, templates, openBoard } = useSession();
   const [pasted, setPasted] = useState("");
   const [tokenPasted, setTokenPasted] = useState("");
   const [mintAmount, setMintAmount] = useState("1000");
@@ -373,10 +373,7 @@ function BoardStep() {
         onSubmit={(e) => {
           e.preventDefault();
           if (!parsed) return;
-          work.setAddress(parsed.work);
-          templates.factor.setAddress(parsed.factor);
-          templates.signed.setAddress(parsed.signed);
-          void deployment.join(parsed.verified);
+          openBoard(parsed);
         }}
       >
         <label htmlFor="board-address" className="font-medium">

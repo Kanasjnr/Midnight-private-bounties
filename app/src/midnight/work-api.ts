@@ -143,6 +143,8 @@ export interface WorkView {
   terms: Terms;
   /** ASSIGNED: deliver by; SUBMITTED and APPROVED: review by; REJECTED: appeal by. */
   until: bigint;
+  /** ASSIGNED, after the poster gave notice: when anyone can reopen it. Until someone does, the contributor can still deliver. */
+  notice: bigint | null;
   reward: bigint | null;
   postedAt: bigint | null;
   /** Posted from this browser's identity secret. */
@@ -166,6 +168,7 @@ export function workViews(state: Ledger, address: ContractAddress, ps: PrivateBo
       status: w.status,
       terms: w.terms,
       until: w.until,
+      notice: w.status === Status.ASSIGNED && state.notices.member(id) ? state.notices.lookup(id) : null,
       reward: listing?.reward ?? null,
       postedAt: listing?.postedAt ?? null,
       mine: ps !== null && same(posterPseudonym(address, id, ps.sk), w.poster),
@@ -175,6 +178,9 @@ export function workViews(state: Ledger, address: ContractAddress, ps: PrivateBo
   }
   return rows;
 }
+
+/** When the current window closes, counting any notice. */
+export const endsAt = (v: Pick<WorkView, "until" | "notice">): bigint => v.notice ?? v.until;
 
 export type WorkAction = "claim" | "assign" | "release" | "submit" | "approve" | "reject" | "overturn" | "reopen" | "collect" | "refund";
 
@@ -202,6 +208,7 @@ export function workActionError(action: WorkAction, state: Ledger, v: WorkView, 
       if (!t.firstToClaim) return "Only first-to-claim work can be released";
       if (!v.mine) return "Only the poster can release";
       if (v.status !== Status.ASSIGNED) return "Nothing to release";
+      if (v.notice !== null) return "You already gave notice";
       return noticeEnd(state, now) < v.until ? null : "The claim ends by then anyway";
     case "submit":
       if (v.status !== Status.ASSIGNED) return "Not assigned";
@@ -221,7 +228,7 @@ export function workActionError(action: WorkAction, state: Ledger, v: WorkView, 
       return now < v.until ? null : "The appeal window has passed";
     case "reopen":
       if (v.status !== Status.ASSIGNED && v.status !== Status.REJECTED) return "Nothing to reopen";
-      return now >= v.until ? null : "Its window hasn't run out";
+      return now >= endsAt(v) ? null : "Its window hasn't run out";
     case "collect":
       if (!v.assignedToMe) return "Only the contributor can collect";
       if (!(v.status === Status.APPROVED || (v.status === Status.SUBMITTED && now >= v.until))) return "Not approved, and the review window is still open";

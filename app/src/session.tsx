@@ -190,12 +190,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // Remembered only once it has passed the join checks, and its other
     // contracts switch with it: a refused board must not replace the current one.
     join: async (providers, address) => {
+      const code = opening.current?.verified === address ? opening.current : null;
+      if (code) opening.current = null; // used once, whether or not the join works
       const c = await joinPrivateBounties(instrument(providers, tx.report), address);
       setSavedBoard(address);
-      if (opening.current?.verified === address) {
-        setExtras(opening.current);
-        opening.current = null;
-      }
+      if (code) setExtras(code);
       return c;
     },
   });
@@ -353,9 +352,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   const setExtras = (code: BoardCode) => {
-    workSlot.setAddress(code.work);
-    factorSlot.setAddress(code.factor);
-    signedSlot.setAddress(code.signed);
+    const slots = [
+      [workSlot, code.work],
+      [factorSlot, code.factor],
+      [signedSlot, code.signed],
+    ] as const;
+    for (const [slot, a] of slots) {
+      // Joining again reads the keys again, which a restored backup may have changed.
+      if (a !== null && slot.address === a) slot.retry();
+      else slot.setAddress(a);
+    }
   };
   const openBoard: Session["openBoard"] = (code) => {
     if (providers) {

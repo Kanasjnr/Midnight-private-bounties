@@ -100,8 +100,8 @@ decision.
 stateDiagram-v2
   [*] --> OPEN: postWork (reward locked)
   OPEN --> ASSIGNED: claim (first to claim) or assign (poster picks an applicant)
-  ASSIGNED --> ASSIGNED: release (first to claim), notice that shortens the delivery window
-  ASSIGNED --> OPEN: reopen, once the delivery window has passed
+  ASSIGNED --> ASSIGNED: release (first to claim), notice that lets anyone reopen sooner
+  ASSIGNED --> OPEN: reopen, once the delivery window or the notice has passed
   ASSIGNED --> SUBMITTED: submit (encrypted to the poster)
   SUBMITTED --> APPROVED: approve
   SUBMITTED --> PAID: collect, once the review window has passed (silence pays)
@@ -131,7 +131,7 @@ Submitted or approved work is refundable only once the collect-by time has passe
 | Payout | `approve` only changes the status. The contributor's `collect` receives a fresh coin of their own (it may be worth zero) and merges it first, as `submit` does (Q3), and pays reward plus coin to the caller. **Passed the Q2 leak checks on a devnet (2026-11-02):** the keys, the submitted link, the contributor's coin nonce, the payout nonce and both wallets' coin keys are not in public state, and the payout's nonce isn't the escrow coin's |
 | Arbiter | Optional, named at post time, with the same id on every bounty because it's a known party. Its only power is to overturn a rejection within the appeal window. Without an arbiter, a rejection reopens the work at once |
 | Locked rewards | Submitted work can't be refunded, so a contributor who submits and never collects leaves the reward locked for good. **Built:** each deployment sets a `collectWindow`. The contributor must collect before `until + collectWindow` (review-by, or appeal-by after an overturn), and after that the poster can `refund` submitted or approved work. The delivery, review and appeal windows are capped at a year. Since 2026-12-27 the constructor also requires `collectWindow` and `slack` to be above zero, with `collectWindow` at most a year and `slack` at most a day, so these times can't overflow (section 22, F2) |
-| Squatting | In first-to-claim mode, one person can claim, let the window run out, and claim again, keeping a bounty blocked for one fee per window. **Decided (2026-11-01):** no claim deposit, so contributors never need tokens up front. Instead, applicant mode, where the poster picks, is the default, and first to claim is an option for small, well-defined tasks. In first-to-claim mode the poster can also `release` an assignment while nothing has been submitted. Since the third audit (M2) that is notice, not an instant release: it shortens the delivery window but always leaves at least `slack`, and then anyone can `reopen` the work. An instant release let a poster read a pending delivery and drop the claim before it landed. `release` is poster only, first-to-claim only, and only while the work is assigned |
+| Squatting | In first-to-claim mode, one person can claim, let the window run out, and claim again, keeping a bounty blocked for one fee per window. **Decided (2026-11-01):** no claim deposit, so contributors never need tokens up front. Instead, applicant mode, where the poster picks, is the default, and first to claim is an option for small, well-defined tasks. In first-to-claim mode the poster can also `release` an assignment while nothing has been submitted. Since the third audit (M2) that is notice, not an instant release: it always leaves at least `slack`, after which anyone can `reopen` the work. The notice has its own ledger entry, so it can't invalidate a `submit` that was already proved. An instant release let a poster read a pending delivery and drop the claim before it landed. `release` is poster only, first-to-claim only, and only while the work is assigned |
 | Messages | **Decided (2026-11-03): public Nostr relays (Q15).** Encrypted between the poster's and the contributor's per-bounty keys, signed with a Nostr key derived from each side's per-bounty key, and tagged with a thread ID derived from their shared key. The app writes to four or five relays and merges what comes back. No contract change, no fees, no server. Relays see the IP, timing and message count, and never the text. They can tell which bounties one browser follows, so they can link a poster's bounties to each other and to an IP address (third audit, M5; not fixed yet). Chosen over on-chain messages (a transaction each) and Waku (its JS SDK looks unmaintained) |
 | Reminders | Worked out in the browser from the windows in public state, with no bot or server |
 
@@ -236,7 +236,9 @@ solver therefore commits to the answer first. The digest covers the answer, the 
 secret key, so it shows neither the answer nor the bounty. The solver names the time it becomes usable, at
 least `commitDelay` ahead, and `submit` checks the entry and that block time has passed it. A poster who
 learns the answer from the submission is a full delay behind. The delay has to be longer than a submission
-takes to land; the app uses 120 seconds and refuses a board with less. `signed_record` doesn't need it: the
+takes to land; the app uses 120 seconds and refuses a board with less. It
+allows five more minutes for the commitment itself to land, so a solve takes about seven minutes, and it won't
+start a submission with less than five minutes left. `signed_record` doesn't need it: the
 issuer's signature is never disclosed, so a copied record can't be submitted.
 
 The listing also keeps the **reward** and the **post time**, so the board can show what a solved
@@ -430,7 +432,7 @@ flowchart TD
   D --> E{"Pure checker passes<br/>locally?"}
   E -->|no| D
   E -->|yes| F["Commit to the answer, approve in wallet"]
-  F --> F1["Wait about 4 minutes"]
+  F --> F1["Wait about 7 minutes"]
   F1 --> G["Submit: proof generated locally"]
   G --> H["Approve in wallet"]
   H --> I{"Result"}
@@ -693,7 +695,7 @@ flowchart LR
 | Reviewed work: the poster rejects good work | The optional arbiter can overturn it. Without one, the contributor trusts the poster, as on today's bounty programs, but can't be ghosted |
 | Reviewed work: a contributor claims and never delivers | The assignment ends with the delivery window, and anyone can `reopen` the bounty |
 | Reviewed work: someone keeps re-claiming to block a bounty | Applicant mode, the default, isn't affected. In first-to-claim mode the poster can give notice with `release` on an assignment that hasn't submitted (section 5, "Squatting") |
-| Reviewed work: the poster reads a delivery and drops the claim | `release` always leaves at least `slack` to deliver, so a pending delivery still lands (third audit, M2) |
+| Reviewed work: the poster reads a delivery and drops the claim | `release` always leaves at least `slack` to deliver and never touches the record a pending `submit` was proved against, so that delivery still lands (third audit, M2) |
 | Reviewed work: someone poses as the contributor in chat | The app remembers the contact key of whoever was assigned, and each message proves its author (third audit, M3 and M4) |
 | Reviewed work: a contributor submits and never collects | The collect-by limit: once it passes, the poster can take the reward back (section 5) |
 | Reviewed work: someone copies a submission | Submissions are encrypted to the poster, so there's nothing public to copy |
@@ -867,7 +869,8 @@ The test token still has a normal authority: anyone can mint it, and it carries 
 It found three high-severity problems, all fixed the same day ([report](docs/security-audit-3.md)): a poster
 could take the answer from a pending submission, and a rigged board could lock rewards or show fake ones.
 The fixes change the contracts, so existing boards can't be joined and new ones are needed. **Not run on a
-network yet.** Still open: relays can link a poster's bounties (M5).
+network yet.** The first Preview run on these versions (2026-12-27) stopped before any test: syncing three new
+wallets took longer than the 45 minutes its setup allowed, which is now 150. Still open: relays can link a poster's bounties (M5).
 
 ### Enhancements
 

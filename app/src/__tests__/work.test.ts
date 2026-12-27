@@ -256,8 +256,8 @@ describe("reviewed work, against the compiled contract", { timeout: 120_000 }, (
     await expectMirrors(f, id);
     await f.board.call("release", POSTER_PK, f.poster, runAction("release", view(f, id, f.poster)));
     // Notice, not an instant release: they can still deliver until it runs out.
-    const { status, until } = f.board.ledger.works.lookup(id);
-    expect(status).toEqual(WorkStatus.ASSIGNED);
+    expect(f.board.ledger.works.lookup(id).status).toEqual(WorkStatus.ASSIGNED);
+    const until = view(f, id, f.contributor).notice!;
     expect(until - nowSec()).toBeGreaterThanOrEqual(SLACK);
     await expectMirrors(f, id);
     await sleep(Number(until - nowSec()));

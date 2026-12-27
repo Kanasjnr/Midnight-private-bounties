@@ -125,6 +125,14 @@ describe("factor, against the compiled contract", { timeout: 120_000 }, () => {
   });
 });
 
+describe("record type names", () => {
+  it("doesn't show a name with hidden characters as the type it imitates", () => {
+    expect(schemaName(schemaTag("Age attestation v1"))).toBe("Age attestation v1");
+    expect(schemaName(schemaTag("Age attestation v1\u200b"))).toBeNull();
+    expect(schemaName(0n)).toBeNull();
+  });
+});
+
 describe("signed record, against the compiled contract", { timeout: 120_000 }, () => {
   it("a record issued in the app passes the circuit; templateSubmitError agrees on the rest", async () => {
     const issuer = newIssuerKey();

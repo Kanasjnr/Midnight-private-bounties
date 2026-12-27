@@ -106,7 +106,7 @@ and pass on retry).
   edits count, and each message proves its author. Assigning someone remembers
   their contact key, so nobody else can pose as them. Pasting an application code still works when relays are down.
 - **Solving takes two approvals** for answer and factor bounties: commit, wait
-  a few minutes, submit (`commitTo` in `../ui/src/midnight/private-bounties-api.ts`).
+  about seven minutes, submit (`commitTo` in `../ui/src/midnight/private-bounties-api.ts`).
   Otherwise the poster could read the answer on its way in and claim the reward.
   See `docs/security-audit-3.md`.
 - **Boards are checked before joining** (`assertSafeBoard` in

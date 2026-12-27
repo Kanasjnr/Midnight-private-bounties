@@ -47,7 +47,9 @@ Neither review found a way to steal or double-pay a reward through `refund` or `
   - The app deploys with a delay of 120 seconds, and refuses to join a board with a shorter one.
 - **Not affected:** `bounty_signed_record`. The issuer's signature is never disclosed, so a poster who
   reads the record still can't submit it.
-- **What's left:** a submission that takes longer than the delay to land is exposed again. A poster who
+- **What's left:** a submission that takes longer than the delay to land is exposed again. One that lands
+  after the deadline is rejected with the answer already readable, so the app won't start one with less
+  than five minutes left. A poster who
   already knows the answer can always claim it, as before.
 
 **H2: a board that never pays out** (`contract/deploy.ts`; *ran*).
@@ -73,13 +75,16 @@ could be cut to nothing. **Fix:** every window must be at least twice `slack`, a
 **M2: releasing a claim after reading the work** (`release`; *ran*). The poster could read a pending
 delivery and release the claim before it landed, which also avoided the arbiter. **Fix:** `release` is now
 notice. The contributor keeps at least `slack` to deliver, and then anyone can `reopen` the work.
+The notice has its own ledger entry: the first version of this fix changed the work's record, which a
+pending `submit` was proved against, so it would still have been rejected. A review caught it, and a
+test now replays a proved `submit` after a `release`.
 
 **M3: chat takeover** (`app/src/components/chat.tsx`; *ran*). The assigned contributor's pseudonym is
 public, and the latest application under a pseudonym replaced the earlier one. A stranger could apply
 under it and receive the poster's messages. **Fix:** applications with different contact keys stay
 separate, and assigning someone remembers their key. If two people write as the contributor and the
-browser has no key to go by, it says so. Keeping the applications separate is tested; the remembered key
-and the warning aren't.
+browser has no key to go by, it says so. The key is stored with the pseudonym it
+belongs to, so it says nothing about a later contributor. The notification bell follows the same rule.
 
 **M4: replayed messages** (`app/src/midnight/chat.ts`; *ran*). Both sides encrypt with one shared key, and
 the author came only from the relay event's signature. Anyone could sign a copy of a message with a new
@@ -104,7 +109,7 @@ now says they can. A code fix is still to come.
   collect by then.
 - **L4: refused boards.** The app now saves an address, and switches the board's other contracts, only
   after the join checks pass.
-- **L5: hidden characters** (*ran*). The app removes everything Unicode marks as invisible by default, and cleans
-  the record type names shown in "what the proof checks".
+- **L5: hidden characters** (*ran*). The app removes everything Unicode marks as invisible by default, and doesn't
+  show a record type name that contains any, because cleaned up it could pass for another type.
 - **L6: event size.** Relay events over 32 KB are ignored.
 - **L7: another token.** The app warns when a contract pays in a token that isn't the board's.

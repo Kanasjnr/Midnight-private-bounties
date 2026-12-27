@@ -1,6 +1,7 @@
 // The chat box for reviewed work, and the stores behind it: a thread's
 // messages decrypted as the relays deliver them, and a poster's inbox of
 // applications. No effects: each is an external store, cached by its tag.
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useMemo, useState } from "react";
 import { CornerDownRight, Lock, Pencil, Reply } from "lucide-react";
 import type { Event } from "nostr-tools/pure";
@@ -67,6 +68,23 @@ export interface Inbound extends OpenedApplication {
 
 /** A contact key as text, to compare or remember it. */
 export const contactId = (p: Point): string => `${p.x}:${p.y}`;
+
+/** Where the assigned contributor's chat key is remembered. It's a public key, so browser storage is fine. */
+export const contactPin = (address: string | null, idHex: string) => `private-bounties-app:contributor:${address}:${idHex}`;
+
+/** What's remembered there: whose key it is as well, so it says nothing about a later contributor. */
+export const pinFor = (a: Pick<Inbound, "pseudonym" | "contact">) => `${toHex(a.pseudonym)}:${contactId(a.contact)}`;
+
+/**
+ * Whether an inbox entry is the assigned contributor's. Their pseudonym is
+ * public, so anyone can write under it: "impostor" when another key is
+ * remembered for them, "unsure" when none is and more than one person claims it.
+ */
+export function whoIs(a: Inbound, all: Inbound[], assigned: string | null, pin: string | null): "contributor" | "impostor" | "unsure" | "other" {
+  if (toHex(a.pseudonym) !== assigned) return "other";
+  if (pin?.startsWith(`${assigned}:`)) return pinFor(a) === pin ? "contributor" : "impostor";
+  return all.filter((b) => toHex(b.pseudonym) === assigned).length === 1 ? "contributor" : "unsure";
+}
 
 const inboxes = new Map<string, Store<Inbound[] | null>>();
 /**

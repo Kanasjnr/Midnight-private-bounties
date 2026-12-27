@@ -17,6 +17,14 @@ const COLOR = tokenColor(sampleContractAddress());
 const nowSec = () => BigInt(Math.floor(Date.now() / 1000));
 
 describe("activity feed", () => {
+  it("reports notice on a claim, which leaves the status alone", () => {
+    const step = (circuit: string, at: number, notice: bigint | null): Step => ({
+      kind: "work", address: ADDRESS, circuit, at, hash: `h${at}`, bounties: new Map([["ab", { title: "Guide", reward: 5n, status: 1, notice }]]),
+    });
+    const events = eventsFrom([step("release", 2, 900n), step("claim", 1, null)]);
+    expect(events.map((e) => wording(e, "worker"))).toEqual(["Your claim was cut short: deliver soon"]);
+  });
+
   it("names the bounty each action touched", async () => {
     const poster = newPrivateState();
     const c = new Factor.Contract(witnesses);

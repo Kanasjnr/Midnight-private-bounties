@@ -19,6 +19,8 @@ export interface Snapshot {
   title: string;
   reward: bigint | null;
   status: number;
+  /** Notice given on a claim, which changes nothing else. */
+  notice: bigint | null;
 }
 
 /** One action on a contract, decoded: the state after it, as bounties by ID. */
@@ -74,7 +76,7 @@ export function snapshot(kind: FeedKind, address: string, data: ContractState["d
       : kind === "work"
         ? workViews(workLedger(data), address, null)
         : templateViews(kind, TEMPLATES[kind].ledger(data), address, null);
-  return new Map(views.map((v) => [v.idHex, { title: v.title, reward: v.reward, status: Number(v.status) }]));
+  return new Map(views.map((v) => [v.idHex, { title: v.title, reward: v.reward, status: Number(v.status), notice: "notice" in v ? v.notice : null }]));
 }
 
 /**
@@ -95,7 +97,7 @@ export function eventsFrom(steps: Step[]): ActivityEvent[] {
     const texts = s.kind === "work" ? WORK_TEXT : ANSWER_TEXT;
     for (const [id, b] of s.bounties) {
       const was = before.bounties.get(id);
-      if (was && was.status === b.status) continue;
+      if (was && was.status === b.status && was.notice === b.notice) continue;
       out.push({ ...base, key: `${s.hash}:${id}`, idHex: id, title: b.title, reward: b.reward, text: texts[s.circuit] ?? s.circuit });
     }
   });
