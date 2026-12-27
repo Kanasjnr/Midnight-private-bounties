@@ -54,6 +54,7 @@ import {
   postNewBounty,
   readAnswer,
   readPrivateState,
+  freshCoin,
   refund,
   Status,
   submitAnswer,
@@ -643,7 +644,7 @@ function BoardCard(props: {
                     onClick={() =>
                       void logged("refund", async () => {
                         if (!contract) return;
-                        const tx = await refund(contract, b.id);
+                        const tx = await refund(contract, b.id, freshCoin(colorHex, 0n));
                         return { txId: tx.public.txId, blockHeight: tx.public.blockHeight, note: `bounty ${short}` };
                       })
                     }

@@ -149,7 +149,7 @@ function runAction(action: WorkAction, v: WorkView, extra: { pseudonym?: Uint8Ar
       case "collect":
         return c.collect(ctx, v.id, freshCoin(COLOR.hex, 0n));
       case "refund":
-        return c.refund(ctx, v.id);
+        return c.refund(ctx, v.id, freshCoin(COLOR.hex, 0n));
     }
   };
 }

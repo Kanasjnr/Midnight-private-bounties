@@ -10,13 +10,14 @@
 // Record types are an app convention: a type's name, as UTF-8, is the
 // record's first element, and each type names its three fields. The contract
 // only compares the first element with the bounty's.
-import { deployContract, findDeployedContract, type FoundContract } from "@midnightntwrk/midnight-js-contracts";
+import { findDeployedContract, type FoundContract } from "@midnightntwrk/midnight-js-contracts";
 import { CompiledContract } from "@midnightntwrk/midnight-js-protocol/v9/compact-js";
 import type { ContractAddress } from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import * as Signed from "../../../contract/managed/bounty_signed_record/contract/index.js";
+import { assertImmutable, deployImmutable } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { signRecord } from "../../../contract/signing.js";
 import { NO_ANSWER, NO_SIGNATURE, randomScalar, witnesses, type SchnorrSignature } from "../../../contract/witnesses.js";
@@ -64,17 +65,18 @@ export const TEMPLATES = {
 } as const;
 
 export async function deployTemplate(t: Template, providers: TemplateProviders, colorBytes: Uint8Array) {
-  const deployed = await deployContract(providers as never, {
+  const deployed = await deployImmutable(providers, {
     compiledContract: TEMPLATES[t].compiled as never,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
     args: [colorBytes, MIN_REWARD, MIN_WINDOW],
-  } as never);
+  });
   return { contract: deployed as unknown as TemplateContract, address: (deployed as { deployTxData: { public: { contractAddress: string } } }).deployTxData.public.contractAddress };
 }
 
 /** Join by address, reusing this browser's private state for it when there is one. */
 export async function joinTemplate(t: Template, providers: TemplateProviders, address: ContractAddress): Promise<TemplateContract> {
+  await assertImmutable(providers, address);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   const found = await findDeployedContract(providers as never, {
     compiledContract: TEMPLATES[t].compiled as never,
@@ -370,7 +372,7 @@ export async function submitTemplate(
   }
 }
 
-export const refundTemplate = (contract: TemplateContract, v: TemplateView) => (contract as FoundContract<FactorContract>).callTx.refund(v.id);
+export const refundTemplate = (contract: TemplateContract, v: TemplateView, colorHex: string) => (contract as FoundContract<FactorContract>).callTx.refund(v.id, freshCoin(colorHex, 0n));
 
 /** The poster decrypts what the solver delivered: the factors, or the record. */
 export async function readTemplateAnswer(state: TemplateLedger, address: ContractAddress, v: TemplateView, posterSeed: Uint8Array): Promise<bigint[]> {

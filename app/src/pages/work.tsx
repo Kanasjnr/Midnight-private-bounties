@@ -450,7 +450,7 @@ function ContributorSteps({ v }: { v: WorkView }) {
 }
 
 function PosterActions({ v }: { v: WorkView }) {
-  const { work, now } = useSession();
+  const { work, now, colorHex } = useSession();
   const state = work.state!;
   const contract = work.contract!;
   const canRefund = workActionError("refund", state, v, now) === null;
@@ -503,7 +503,7 @@ function PosterActions({ v }: { v: WorkView }) {
             It returns to your shielded balance.
           </p>
           <div>
-            <Act v={v} a="refund" label={`Take back ${v.reward !== null ? `${amount(v.reward)} TEST` : "the reward"}`} call={() => refundWork(contract, v)} />
+            <Act v={v} a="refund" label={`Take back ${v.reward !== null ? `${amount(v.reward)} TEST` : "the reward"}`} call={() => refundWork(contract, v, colorHex!)} />
           </div>
         </Section>
       )}

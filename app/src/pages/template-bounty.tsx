@@ -230,7 +230,7 @@ function RecordFacts({ record }: { record: bigint[] }) {
 }
 
 function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
-  const { now, run, deployment, read } = useSession();
+  const { colorHex, now, run, deployment, read } = useSession();
   const [answer, setAnswer] = useState<bigint[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const title = cleanTitle(v.title) || "Untitled";
@@ -295,9 +295,9 @@ function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
       <div>
         <Button
           size="lg"
-          disabled={refundErr !== null || deployment.busy !== null || !slot.contract}
+          disabled={refundErr !== null || deployment.busy !== null || !slot.contract || !colorHex}
           busy={deployment.busy === "Claiming refund"}
-          onClick={() => void run("Claiming refund", title, () => refundTemplate(slot.contract!, v))}
+          onClick={() => void run("Claiming refund", title, () => refundTemplate(slot.contract!, v, colorHex!))}
         >
           Refund {v.reward !== null ? `${amount(v.reward)} TEST` : ""}
         </Button>

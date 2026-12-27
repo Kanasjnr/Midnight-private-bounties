@@ -45,6 +45,7 @@ import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import { Contract as TestTokenContractClass } from "../../../contract/managed/test_token/contract/index.js";
 import { Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";
+import { assertImmutable, deployImmutable } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER } from "../../../contract/witnesses.js";
 import {
@@ -152,7 +153,7 @@ export async function deployPrivateBounties(
   providers: PrivateBountiesProviders,
   colorBytes: Uint8Array,
 ): Promise<{ contract: PrivateBountiesContract; address: ContractAddress }> {
-  const deployed = await deployContract(providers, {
+  const deployed: PrivateBountiesContract = await deployImmutable(providers, {
     compiledContract: CompiledPrivateBountiesContract,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
@@ -178,6 +179,7 @@ export async function joinPrivateBounties(
   providers: PrivateBountiesProviders,
   address: ContractAddress,
 ): Promise<PrivateBountiesContract> {
+  await assertImmutable(providers, address);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   if (stored !== null) {
     return findDeployedContract(providers, {
@@ -235,7 +237,7 @@ export async function submit(
   return contract.callTx.submit(...args);
 }
 
-/** Circuit `refund(id)`. */
+/** Circuit `refund(id, stake)`. Pass a fresh coin; it may be worth zero. */
 export async function refund(
   contract: PrivateBountiesContract,
   ...args: CircuitArgs<"refund">

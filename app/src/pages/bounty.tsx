@@ -9,6 +9,7 @@ import {
   actionError,
   encodeAnswer,
   readAnswer,
+  freshCoin,
   refund,
   Status,
   submitAnswer,
@@ -267,7 +268,7 @@ function SolverView({ b }: { b: BountyView }) {
 }
 
 function PosterView({ b }: { b: BountyView }) {
-  const { state, deployment, now, ps, run, read } = useSession();
+  const { state, deployment, now, colorHex, ps, run, read } = useSession();
   const { contract, address, busy } = deployment;
   const [plain, setPlain] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -366,8 +367,8 @@ function PosterView({ b }: { b: BountyView }) {
               busy={busy === "Claiming refund"}
               onClick={() =>
                 void run("Claiming refund", title, async () => {
-                  if (!contract) throw new Error("Not joined to this board");
-                  return refund(contract, b.id);
+                  if (!contract || !colorHex) throw new Error("Not joined to this board");
+                  return refund(contract, b.id, freshCoin(colorHex, 0n));
                 })
               }
             >
