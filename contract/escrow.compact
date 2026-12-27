@@ -29,7 +29,7 @@ module escrow {
 
   // Pays `first` merged with `held` to `to`, as one coin. The payout's nonce
   // derives from `first` only, so pass the coin whose nonce nobody else knows
-  // first (the solver's fresh coin), and the publicly stored escrow second.
+  // first (the caller's fresh coin), and the publicly stored escrow second.
   export circuit payMerged(first: QualifiedShieldedCoinInfo, held: QualifiedShieldedCoinInfo,
                            to: ZswapCoinPublicKey): [] {
     const merged = mergeCoin(disclose(first), held);
@@ -38,11 +38,5 @@ module escrow {
       left<ZswapCoinPublicKey, ContractAddress>(to),
       merged.value
     );
-  }
-
-  // Pays all of `held` to `to`. Used for refunds: the payout is linkable to
-  // `to` by anyone who already suspects it, because `held`'s nonce is public.
-  export circuit payOut(held: QualifiedShieldedCoinInfo, to: ZswapCoinPublicKey): [] {
-    sendShielded(held, left<ZswapCoinPublicKey, ContractAddress>(to), held.value);
   }
 }

@@ -79,6 +79,12 @@ constructor(color: Bytes<32>, minimumReward: Uint<128>, minimumWindow: Uint<64>,
   rewardColor = disclose(color);
   minReward = disclose(minimumReward);
   minWindow = disclose(minimumWindow);
+  // A zero slack would reject every window end, and a zero collectWindow would
+  // mean silence never pays. The cap keeps `until + collectWindow` from
+  // overflowing, which would lock the reward for good.
+  assert(disclose(slackSecs) > 0 && disclose(collectSecs) > 0, "Windows must be positive");
+  assertWindowLength(disclose(slackSecs));
+  assertWindowLength(disclose(collectSecs));
   slack = disclose(slackSecs);
   collectWindow = disclose(collectSecs);
 }
@@ -298,7 +304,9 @@ export circuit collect(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
 // work that's open, ran out, or was rejected past its appeal window; or, for
 // approved or unreviewed submitted work, once its collect-by time has passed
 // with nobody collecting.
-export circuit refund(id: Bytes<32>): [] {
+// `stake` is merged first, as in `collect`, so the refund can't be linked to the
+// poster's wallet.
+export circuit refund(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
   const workId = disclose(id);
   const w = load(workId);
   assert(w.poster == me(pad(32, "bounty:poster"), workId), "Only the poster can refund");
@@ -310,7 +318,8 @@ export circuit refund(id: Bytes<32>): [] {
     assert(w.status == Status.OPEN || w.status == Status.ASSIGNED ||
            (w.status == Status.REJECTED && blockTimeGte(w.until)), "Not refundable");
   }
-  Escrow_payOut(escrows.lookup(workId), ownPublicKey());
+  const first = Escrow_receiveFresh(stake, rewardColor);
+  Escrow_payMerged(first, escrows.lookup(workId), ownPublicKey());
   setState(workId, w, Status.REFUNDED, w.contributor, w.until);
   escrows.remove(workId);
 }

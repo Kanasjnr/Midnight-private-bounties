@@ -50,9 +50,10 @@ interface Options {
   minReward?: bigint;
   minWindow?: bigint;
   collect?: bigint;
+  slack?: bigint;
 }
 
-async function setup({ minReward = 1n, minWindow = 0n, collect = COLLECT }: Options = {}) {
+async function setup({ minReward = 1n, minWindow = 0n, collect = COLLECT, slack = SLACK }: Options = {}) {
   const posterSk = rand32();
   const contributorSk = rand32();
   const otherSk = rand32();
@@ -63,7 +64,7 @@ async function setup({ minReward = 1n, minWindow = 0n, collect = COLLECT }: Opti
     contract: new Contract(bountyWitnesses),
     ledger,
     privateState: createBountyPrivateState(posterSk),
-    args: [color, minReward, minWindow, SLACK, collect],
+    args: [color, minReward, minWindow, slack, collect],
     coinPublicKey: POSTER_PK,
   });
   const as = (pk: string, sk: Uint8Array, answer?: bigint[]) => {
@@ -124,6 +125,17 @@ async function setup({ minReward = 1n, minWindow = 0n, collect = COLLECT }: Opti
 }
 
 describe('reviewed work (in memory)', () => {
+  describe('0. deploy settings (review F2)', () => {
+    it('refuses a slack or collect window of zero, or over a year', async () => {
+      const YEAR = 31_536_000n;
+      await expectRejects(() => setup({ slack: 0n }), 'Windows must be positive');
+      await expectRejects(() => setup({ collect: 0n }), 'Windows must be positive');
+      await expectRejects(() => setup({ slack: YEAR + 1n }), 'Window is too long');
+      await expectRejects(() => setup({ collect: 2n ** 64n - 1n }), 'Window is too long');
+      await setup({ slack: YEAR, collect: YEAR });
+    });
+  });
+
   describe('1. exclusive claim window', () => {
     it('accepts a deliver-by of now + window and records the claimer under a pseudonym', async () => {
       const f = await setup();
@@ -303,10 +315,10 @@ describe('reviewed work (in memory)', () => {
     it('pays the poster back after the final deadline when nobody delivered', async () => {
       const f = await setup();
       const { id } = await f.post({ deadline: nowSec() + 3n });
-      await expectRejects(() => f.poster().call('refund', id), 'Deadline has not passed');
+      await expectRejects(() => f.poster().call('refund', id, freshCoin(0n)), 'Deadline has not passed');
       await sleep(4);
-      await expectRejects(() => f.other().call('refund', id), 'Only the poster can refund');
-      await f.poster().call('refund', id);
+      await expectRejects(() => f.other().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
+      await f.poster().call('refund', id, freshCoin(0n));
       expect(f.work(id).status).toEqual(Status.REFUNDED);
       expect(f.paid(POSTER_PK, REWARD)).toHaveLength(1);
     });
@@ -317,9 +329,9 @@ describe('reviewed work (in memory)', () => {
       const s = await setup();
       const b = await s.submitted({ deliveryWindow: 3n, reviewWindow: 30n, deadline: nowSec() + 4n });
       await sleep(5);
-      await f.poster().call('refund', a.id);
+      await f.poster().call('refund', a.id, freshCoin(0n));
       expect(f.work(a.id).status).toEqual(Status.REFUNDED);
-      await expectRejects(() => s.poster().call('refund', b.id), 'Still collectable');
+      await expectRejects(() => s.poster().call('refund', b.id, freshCoin(0n)), 'Still collectable');
       // The submitted work can still be approved and collected after the deadline.
       await s.poster().call('approve', b.id);
       await s.contributor().call('collect', b.id, freshCoin(0n));
@@ -378,12 +390,12 @@ describe('reviewed work (in memory)', () => {
       const f = await setup({ collect: 3n });
       const { id } = await f.submitted({ reviewWindow: 3n });
       await f.poster().call('approve', id);
-      await expectRejects(() => f.poster().call('refund', id), 'Still collectable');
+      await expectRejects(() => f.poster().call('refund', id, freshCoin(0n)), 'Still collectable');
       // review-by (3 s) plus collect-by (3 s) has to pass.
       await sleep(7);
       await expectRejects(() => f.contributor().call('collect', id, freshCoin(0n)), 'Past the collect-by time');
-      await expectRejects(() => f.other().call('refund', id), 'Only the poster can refund');
-      await f.poster().call('refund', id);
+      await expectRejects(() => f.other().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
+      await f.poster().call('refund', id, freshCoin(0n));
       expect(f.work(id).status).toEqual(Status.REFUNDED);
       expect(f.paid(POSTER_PK, REWARD)).toHaveLength(1);
     });
@@ -396,13 +408,13 @@ describe('reviewed work (in memory)', () => {
       const b = await f.submitted({ reviewWindow: 3n });
       await sleep(4);
       // Past review-by, inside collect-by: silence pays, and the poster can't take it back.
-      await expectRejects(() => f.poster().call('refund', a.id), 'Still collectable');
+      await expectRejects(() => f.poster().call('refund', a.id, freshCoin(0n)), 'Still collectable');
       await f.contributor().call('collect', a.id, freshCoin(0n));
       expect(f.work(a.id).status).toEqual(Status.PAID);
       // Past b's review-by (3 s) plus collect-by (8 s).
       await sleep(Math.max(0, Number(f.work(b.id).until + 9n - nowSec())));
       await expectRejects(() => f.contributor().call('collect', b.id, freshCoin(0n)), 'Past the collect-by time');
-      await f.poster().call('refund', b.id);
+      await f.poster().call('refund', b.id, freshCoin(0n));
       expect(f.work(b.id).status).toEqual(Status.REFUNDED);
     });
   });

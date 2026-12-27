@@ -286,17 +286,34 @@ describe('bounty_preimage (in memory)', () => {
     it('returns the reward to the poster after the deadline', async () => {
       const f = await setup();
       const { id } = await f.post(nowSec() + 2n);
-      await expectRejects(() => f.asPoster().call('refund', id), 'Deadline has not passed');
+      await expectRejects(() => f.asPoster().call('refund', id, freshCoin(0n)), 'Deadline has not passed');
       await sleep(3000);
-      await expectRejects(() => f.asSolver().call('refund', id), 'Only the poster can refund');
+      await expectRejects(() => f.asSolver().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
 
-      await f.asPoster().call('refund', id);
+      await f.asPoster().call('refund', id, freshCoin(0n));
       const l = f.sim.ledger();
       expect(l.bounties.lookup(id).status).toEqual(Status.REFUNDED);
       expect(l.escrows.member(id)).toBe(false);
       expect(l.listings.lookup(id).title).toEqual(TITLE);
       expect(f.paid(POSTER_PK, REWARD)).toHaveLength(1);
-      await expectRejects(() => f.asPoster().call('refund', id), 'Bounty is closed');
+      await expectRejects(() => f.asPoster().call('refund', id, freshCoin(0n)), 'Bounty is closed');
+    });
+
+    it('pays a coin that can\'t be worked out from the public escrow (review F3)', async () => {
+      // Two boards escrow the very same coin. Paid straight from the escrow,
+      // both refunds would carry the same nonce, which anyone could compute.
+      const reward = freshCoin(REWARD);
+      const nonces: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const f = await setup();
+        const salt = rand32();
+        await f.asPoster().call('postBounty', salt, reward, pureCircuits.posterPublicKey(f.posterKey), f.target, nowSec() + 2n, TITLE, DETAILS, nowSec());
+        await sleep(3000);
+        await f.asPoster().call('refund', f.idFor(salt), freshCoin(STAKE));
+        const [payout] = f.paid(POSTER_PK, REWARD + STAKE);
+        nonces.push(hex(payout!.coinInfo.nonce));
+      }
+      expect(nonces[0]).not.toEqual(nonces[1]);
     });
 
     it('cannot refund a solved bounty', async () => {
@@ -304,7 +321,7 @@ describe('bounty_preimage (in memory)', () => {
       const { id } = await f.post(nowSec() + 2n);
       await f.asSolver().call('submit', id, freshCoin(STAKE));
       await sleep(3000);
-      await expectRejects(() => f.asPoster().call('refund', id), 'Bounty is closed');
+      await expectRejects(() => f.asPoster().call('refund', id, freshCoin(0n)), 'Bounty is closed');
     });
   });
 
