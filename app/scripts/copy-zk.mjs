@@ -1,7 +1,7 @@
 // Copies every compiled contract's keys and zkir into public/managed/, where
 // the providers fetch them (FetchZkConfigProvider, from the page's origin).
 // The same job as ../ui/scripts/copy-zk.mjs, for this package's public/.
-// Run `yarn compile` in examples/private-bounties first: `compile:fast` makes
+// Run `npm run compile` in examples/private-bounties first: `compile:fast` makes
 // no keys.
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -23,7 +23,7 @@ const contracts = existsSync(managed)
 if (!contracts.includes("bounty_preimage") || !contracts.includes("test_token")) {
   console.error(
     `[copy:zk] No proving keys for bounty_preimage and test_token in ${managed}.\n` +
-      "Compile the contracts first:  yarn workspace @midnight-ntwrk/example-private-bounties run compile",
+      "Compile the contracts first:  npm run compile -w @midnight-ntwrk/example-private-bounties",
   );
   process.exit(1);
 }
