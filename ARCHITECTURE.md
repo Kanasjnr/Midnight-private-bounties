@@ -2,7 +2,7 @@
 
 **Status:** draft v0.11, 2026-12-27. Section 22 reviews what still holds after the December
 releases, and what to change before this becomes examples. Updated with the spike results (Q1 to Q12 are answered or
-decided; Q6 still needs a Lace run), the fixes from the first security audit
+decided; Q6 needs repeating on the current version), the fixes from the first security audit
 ([report](docs/security-audit.md)), the second ([report](docs/security-audit-2.md)) and the third ([report](docs/security-audit-3.md)), a title and question for every bounty (section 7), and a
 second mode, **reviewed work**, for bounties a person has to judge (section 5; spike Q13 passed in
 memory). Anything still marked 🔬 is unproven. Code blocks
@@ -132,7 +132,7 @@ Submitted or approved work is refundable only once the collect-by time has passe
 | Arbiter | Optional, named at post time, with the same id on every bounty because it's a known party. Its only power is to overturn a rejection within the appeal window. Without an arbiter, a rejection reopens the work at once |
 | Locked rewards | Submitted work can't be refunded, so a contributor who submits and never collects leaves the reward locked for good. **Built:** each deployment sets a `collectWindow`. The contributor must collect before `until + collectWindow` (review-by, or appeal-by after an overturn), and after that the poster can `refund` submitted or approved work. The delivery, review and appeal windows are capped at a year. Since 2026-12-27 the constructor also requires `collectWindow` and `slack` to be above zero, with `collectWindow` at most a year and `slack` at most a day, so these times can't overflow (section 22, F2) |
 | Squatting | In first-to-claim mode, one person can claim, let the window run out, and claim again, keeping a bounty blocked for one fee per window. **Decided (2026-11-01):** no claim deposit, so contributors never need tokens up front. Instead, applicant mode, where the poster picks, is the default, and first to claim is an option for small, well-defined tasks. In first-to-claim mode the poster can also `release` an assignment while nothing has been submitted. Since the third audit (M2) that is notice, not an instant release: it always leaves at least `slack`, after which anyone can `reopen` the work. The notice has its own ledger entry, so it can't invalidate a `submit` that was already proved. An instant release let a poster read a pending delivery and drop the claim before it landed. `release` is poster only, first-to-claim only, and only while the work is assigned |
-| Messages | **Decided (2026-11-03): public Nostr relays (Q15).** Encrypted between the poster's and the contributor's per-bounty keys, signed with a Nostr key derived from each side's per-bounty key, and tagged with a thread ID derived from their shared key. The app writes to four or five relays and merges what comes back. No contract change, no fees, no server. Relays see the IP, timing and message count, and never the text. They can tell which bounties one browser follows, so they can link a poster's bounties to each other and to an IP address (third audit, M5; not fixed yet). Chosen over on-chain messages (a transaction each) and Waku (its JS SDK looks unmaintained) |
+| Messages | **Decided (2026-11-03): public Nostr relays (Q15).** Encrypted between the poster's and the contributor's per-bounty keys, signed with a Nostr key derived from each side's per-bounty key, and tagged with a thread ID derived from their shared key. The app writes to four or five relays and merges what comes back. No contract change, no fees, no server. Relays see the IP, timing and message count, and never the text. They can tell which bounties one browser follows, so they can link a poster's bounties to each other and to an IP address. Separate connections wouldn't change that, because the address is the same; the app warns before posting, and hiding it takes Tor or a VPN (third audit, M5). Chosen over on-chain messages (a transaction each) and Waku (its JS SDK looks unmaintained) |
 | Reminders | Worked out in the browser from the windows in public state, with no bot or server |
 
 ## 6. Component architecture
@@ -870,7 +870,7 @@ It found three high-severity problems, all fixed the same day ([report](docs/sec
 could take the answer from a pending submission, and a rigged board could lock rewards or show fake ones.
 The fixes change the contracts, so existing boards can't be joined and new ones are needed. **Not run on a
 network yet.** The first Preview run on these versions (2026-12-27) stopped before any test: syncing three new
-wallets took longer than the 45 minutes its setup allowed, which is now 150. Still open: relays can link a poster's bounties (M5).
+wallets took longer than the 45 minutes its setup allowed, which is now 150. Accepted for now: relays can link a poster's bounties (M5).
 
 ### Enhancements
 
@@ -904,6 +904,6 @@ Each needs a `README.md`, an `AGENTS.md`, and simulator and network suites. This
 
 1. Move to 0.37.0 and Midnight.js 6 and regenerate `ui/` (done), and run every suite in CI.
 2. Fix F1, F2 and F3, then the third audit and its fixes (done), and run the Preview suites.
-3. Finish the Lace run (Q6) and the Preprod run.
+3. Repeat the 1AM wallet run on this version, then the Preprod run.
 4. Merge `next-release` into `main`.
 5. Split out the examples in the order above.

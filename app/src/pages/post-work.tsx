@@ -132,6 +132,10 @@ function PostWorkForm() {
           privLabel="Never public"
           priv="Who you are, who applied, who did the work, what they submitted, and where the reward goes"
         />
+        <p className="m-0 text-[13px] text-muted">
+          Applications and chat travel over public relays. They can't read them, but they see your IP address and can tell that your
+          bounties belong to the same person. Use Tor or a VPN if that matters.
+        </p>
       </aside>
 
       <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-6">
