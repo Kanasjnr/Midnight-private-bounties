@@ -67,6 +67,8 @@ const config = getConfig();
 const NETWORK = process.env['MIDNIGHT_NETWORK'] ?? 'local';
 const REMOTE = NETWORK !== 'local';
 const LONG = 45 * 60_000;
+// Three wallets that have never synced take about 47 minutes on Preview.
+const SETUP = REMOTE ? 150 * 60_000 : LONG;
 const REWARD = 100n;
 const STAKE = 10n;
 const MIN_REWARD = 1n;
@@ -254,7 +256,7 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     }
     await waitForShieldedBalance(alice.wallet, color, (WORKS + 1n) * REWARD, { logger });
     await waitForShieldedBalance(bob.wallet, color, 2n * STAKE, { logger });
-  }, LONG);
+  }, SETUP);
 
   afterAll(async () => {
     for (const p of [alice, bob, charlie]) if (p) await p.wallet.stop().catch(() => undefined);
@@ -331,7 +333,8 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     // Notice: Charlie keeps at least the slack to deliver, and two more minutes for this call to land.
     const deliverBy = nowSec() + SLACK + 120n;
     await call(alice, 'W3 release', 'release', [p.id, deliverBy]);
-    expect((await query()).works.lookup(p.id)).toMatchObject({ status: Status.ASSIGNED, until: deliverBy });
+    expect((await query()).works.lookup(p.id).status).toEqual(Status.ASSIGNED);
+    expect((await query()).notices.lookup(p.id)).toEqual(deliverBy);
     await expect(call(bob, 'W3 early reopen', 'reopen', [p.id])).rejects.toThrow();
     await sleepUntil(deliverBy + 30n);
     await call(bob, 'W3 reopen', 'reopen', [p.id]);

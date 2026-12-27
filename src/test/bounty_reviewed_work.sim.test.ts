@@ -394,10 +394,11 @@ describe('reviewed work (in memory)', () => {
       await expectRejects(() => f.poster().call('release', id, f.work(id).until), 'Already ends by then');
       f.sim.time = now;
       await f.poster().call('release', id, now + SLACK);
-      expect(f.work(id)).toMatchObject({ status: Status.ASSIGNED, until: now + SLACK });
-      // Once it's down to the minimum notice, it can't be cut again.
+      expect(f.work(id).status).toEqual(Status.ASSIGNED);
+      expect(f.sim.ledger().notices.lookup(id)).toEqual(now + SLACK);
       f.sim.time = now + 1n;
-      await expectRejects(() => f.poster().call('release', id, now + SLACK - 1n), 'Notice is too short');
+      await expectRejects(() => f.poster().call('release', id, now + SLACK), 'Notice was already given');
+      await expectRejects(() => f.other().call('reopen', id), 'Deadline has not passed');
       await f.contributor().call('submit', id, now + 1n + 10n);
       expect(f.work(id).status).toEqual(Status.SUBMITTED);
     });
@@ -409,10 +410,45 @@ describe('reviewed work (in memory)', () => {
       f.sim.time = now;
       await f.poster().call('release', id, now + SLACK);
       f.sim.time = now + SLACK;
-      await expectRejects(() => f.contributor().call('submit', id, now + SLACK + 10n), 'Deadline has passed');
       await f.other().call('reopen', id);
+      await expectRejects(() => f.contributor().call('submit', id, now + SLACK + 10n), 'Not assigned');
       await f.other().call('claim', id, now + SLACK + 10n);
       expect(hex(f.work(id).contributor)).toEqual(hex(f.pseudonym(id, f.otherSk)));
+      // The new claim starts with no notice on it.
+      expect(f.sim.ledger().notices.member(id)).toBe(false);
+      await expectRejects(() => f.contributor().call('reopen', id), 'Deadline has not passed');
+    });
+
+    it("release: can't knock out a submit that was already proved (code review of the M2 fix)", async () => {
+      const f = await setup();
+      const { id } = await f.claimed();
+      const now = nowSec();
+      f.sim.time = now;
+      // Prove a submit, then land the poster's release before it.
+      const before = f.sim.snapshot();
+      await f.contributor().call('submit', id, now + 10n);
+      const pending = f.sim.lastTranscript();
+      f.sim.restore(before);
+      await f.poster().call('release', id, now + SLACK);
+      f.sim.replay(pending);
+      expect(f.work(id).status).toEqual(Status.SUBMITTED);
+      // The replay does catch a real conflict: the same submit can't land twice.
+      expect(() => f.sim.replay(pending)).toThrow('the ledger changed since this call was proved');
+    });
+
+    it('release: an old notice does not cut an appeal window short', async () => {
+      const f = await setup();
+      const arbiterSk = rand32();
+      const { id } = await f.claimed({ hasArbiter: true, arbiter: pureCircuits.arbiterId(arbiterSk), appealWindow: 10n });
+      const now = nowSec();
+      f.sim.time = now;
+      await f.poster().call('release', id, now + SLACK);
+      await f.contributor().call('submit', id, now + 10n);
+      await f.poster().call('reject', id, now + 10n);
+      f.sim.time = now + SLACK;
+      await expectRejects(() => f.other().call('reopen', id), 'Deadline has not passed');
+      f.sim.time = now + 10n;
+      await f.other().call('reopen', id);
     });
 
     it('release: not once work is submitted, and not in applicant mode', async () => {

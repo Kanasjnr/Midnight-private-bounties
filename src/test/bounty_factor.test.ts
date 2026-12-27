@@ -44,6 +44,8 @@ const config = getConfig();
 const NETWORK = process.env['MIDNIGHT_NETWORK'] ?? 'local';
 const REMOTE = NETWORK !== 'local';
 const LONG = 45 * 60_000;
+// Three wallets that have never synced take about 47 minutes on Preview.
+const SETUP = REMOTE ? 150 * 60_000 : LONG;
 const REWARD = 100n;
 const STAKE = 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
@@ -147,7 +149,7 @@ describe(`bounty_factor on ${config.networkId}`, () => {
     }
     await waitForShieldedBalance(alice.wallet, color, REWARD, { logger });
     await waitForShieldedBalance(bob.wallet, color, STAKE, { logger });
-  }, LONG);
+  }, SETUP);
 
   afterAll(async () => {
     for (const p of [alice, bob]) if (p) await p.wallet.stop().catch(() => undefined);

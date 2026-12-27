@@ -34,11 +34,15 @@
 // call() and expectRejects() here are async too.
 
 import {
+  type AlignedValue,
   type ChargedState,
   type CircuitContext,
   type CircuitResults,
   type ConstructorContext,
   type ConstructorResult,
+  CostModel,
+  type Op,
+  QueryContext,
   createCircuitContext,
   createConstructorContext,
   sampleContractAddress,
@@ -149,6 +153,42 @@ export class Sim<C extends SimContract<PS>, PS, L> {
     this.privateState = out.context.callContext.currentPrivateState as PS;
     this.lastContext = out.context;
     return { result: out.result, ledger: this.decode(this.state) };
+  }
+
+  /** The public state, to go back to with restore(). */
+  snapshot(): ChargedState {
+    return this.state;
+  }
+
+  restore(state: ChargedState): void {
+    this.state = state;
+  }
+
+  /** What the last call read and wrote on the ledger: what a pending transaction carries. */
+  lastTranscript(): Op<AlignedValue>[] {
+    const proof = this.lastContext?.callProofDataTrace.at(-1);
+    if (!proof) throw new Error('no call to take a transcript from');
+    return proof.publicTranscript;
+  }
+
+  /**
+   * Applies a transcript to the current state. Like a node, it throws if
+   * anything the call read has changed since. It leaves out gas and effects.
+   */
+  replay(program: Op<AlignedValue>[]): void {
+    const expected: AlignedValue[] = [];
+    const ops = program.map((op): Op<null> => {
+      if (typeof op !== 'object' || !('popeq' in op)) return op as Op<null>;
+      expected.push(op.popeq.result);
+      return { popeq: { ...op.popeq, result: null } };
+    });
+    const context = new QueryContext(this.state, this.address);
+    context.block = this.lastContext!.callContext.currentQueryContext.block;
+    const { events, context: after } = context.query(ops, CostModel.initialCostModel());
+    const reads = events.flatMap((e) => (e.tag === 'read' ? [e.content] : []));
+    const text = (v: AlignedValue[]) => JSON.stringify(v, (_k, x: unknown) => (x instanceof Uint8Array ? hex(x) : typeof x === 'bigint' ? `${x}` : x));
+    if (text(reads) !== text(expected)) throw new Error('the ledger changed since this call was proved');
+    this.state = after.state;
   }
 
   /** The decoded public ledger, as an indexer would show it. */
