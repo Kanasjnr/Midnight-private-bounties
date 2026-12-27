@@ -25,6 +25,7 @@ import { getConfig } from '../config.js';
 import { MidnightWalletProvider, resolveWallet, syncWallet, waitForNightThenDust } from '../wallet.js';
 import { buildProviders, ledgerState, type BountyProviders } from '../providers.js';
 import {
+  BountyFactorContract,
   CompiledBountyFactorContract,
   CompiledTestTokenContract,
   bountyFactorLedger,
@@ -34,7 +35,7 @@ import {
   Status,
 } from '../../contract/index.js';
 import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
-import { createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
+import { bountyWitnesses, createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
 
@@ -48,6 +49,10 @@ const STAKE = 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
+// Short, to keep the run short; a real board needs minutes (the app uses two).
+const COMMIT_DELAY = 5n;
+// How long a commit gets to be proved and land before its delay must start.
+const COMMIT_LANDING = 180n;
 const TITLE = 'Factor a 62-bit number';
 const DETAILS = 'N is the product of two primes. Send p and q.';
 // A minute back, so a block clock running slightly behind can't reject it.
@@ -77,6 +82,15 @@ describe(`bounty_factor on ${config.networkId}`, () => {
     });
     logger.info(`${label}: ok in ${Math.round((Date.now() - t0) / 100) / 10}s (tx ${tx.public.txId.slice(0, 16)}…)`);
     return tx;
+  }
+
+  /** The solver's first step: commit to an answer. Resolves once it can be submitted. */
+  async function commit(p: Party, id: Uint8Array, answer: bigint[], label: string): Promise<bigint> {
+    const usableAt = BigInt(Math.floor(Date.now() / 1000)) + COMMIT_DELAY + COMMIT_LANDING;
+    await call(p, `${label} commit (${p.name})`, 'commit', [pure.commitmentFor(id, p.sk, answer), usableAt]);
+    // Past it by a margin, so the block time is past it too.
+    await new Promise((r) => setTimeout(r, Math.max(0, Number(usableAt) * 1000 + 15_000 - Date.now())));
+    return usableAt;
   }
 
   beforeAll(async () => {
@@ -111,10 +125,14 @@ describe(`bounty_factor on ${config.networkId}`, () => {
       compiledContract: CompiledBountyFactorContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
-      args: [color.bytes, MIN_REWARD, MIN_WINDOW],
+      args: [color.bytes, MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
     });
     address = bounty.deployTxData.public.contractAddress;
-    await assertSafeBoard(alice.prov, CompiledBountyFactorContract, address); // on chain, nobody can change it
+    await assertSafeBoard(alice.prov, CompiledBountyFactorContract, address, {
+      contract: new BountyFactorContract(bountyWitnesses),
+      ledger: bountyFactorLedger,
+      args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+    }); // on chain, as deployed, and nobody can change it
 
     const keys = encryptionKeys(alice.wallet, bob.wallet);
     for (const [to, amount] of [[alice, REWARD], [bob, STAKE]] as const) {
@@ -141,9 +159,11 @@ describe(`bounty_factor on ${config.networkId}`, () => {
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
     await call(alice, 'post', 'postBounty', [salt, freshCoin(color, REWARD), pure.posterPublicKey(posterKey), N, deadline, TITLE, DETAILS, postedAt()]);
 
+    const answer = [P, Q, 0n, 0n];
+    const usableAt = await commit(bob, id, answer, 'factor');
     await syncWallet(logger, bob.wallet.wallet, 600_000);
     const before = await shieldedBalance(bob.wallet, color);
-    await call(bob, 'submit (bob)', 'submit', [id, freshCoin(color, STAKE)], [P, Q, 0n, 0n]);
+    await call(bob, 'submit (bob)', 'submit', [id, freshCoin(color, STAKE), usableAt], answer);
     const after = await waitForShieldedBalance(bob.wallet, color, before + REWARD, { logger });
     expect(after - before).toEqual(REWARD);
 

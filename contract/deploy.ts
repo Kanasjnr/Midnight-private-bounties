@@ -26,6 +26,11 @@ import {
   Transaction,
   type UnprovenTransaction,
 } from '@midnightntwrk/midnight-js-protocol/v9';
+import {
+  ContractState as RuntimeContractState,
+  createConstructorContext,
+  type ChargedState,
+} from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
 import { ContractExecutable } from '@midnightntwrk/midnight-js-protocol/v9/compact-js';
 import { LedgerTransaction, SucceedEntirely } from '@midnightntwrk/midnight-js-types';
 
@@ -64,26 +69,65 @@ export function boardError(state: ContractState, circuits: readonly string[]): s
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/**
- * Throws unless the contract at `address` has exactly the circuits of
- * `compiledContract` and nobody can change them. Call it before
- * findDeployedContract, which then checks the verifier keys themselves. Once is
- * enough, because an immutable contract stays that way. Returns the public
- * state, for the caller to check the contract's own settings.
- */
-export async function assertSafeBoard(
+/** How to run a template's constructor again from the settings a board shows. */
+export interface Template<L> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  providers: { publicDataProvider: { queryContractState: (address: string) => Promise<any> } },
+  contract: { initialState(ctx: any, ...args: any[]): Promise<{ currentContractState: { data: ChargedState } }> };
+  ledger: (data: ChargedState) => L;
+  /** The constructor's arguments, read back from the ledger. */
+  args: (state: L) => unknown[];
+}
+
+/**
+ * Throws unless the contract at `address` is one this template deploys: nobody
+ * can change it, it has exactly the template's circuits, and it started in the
+ * state the template's constructor makes. A deployer writes that state freely,
+ * so it could otherwise hold bounties whose escrow is smaller than the reward
+ * they show, or a setting stored in a shape that decodes here but fails every
+ * payout proof (third audit). Rerunning the constructor also repeats its limits.
+ *
+ * Call it before findDeployedContract, which then checks the verifier keys.
+ * Once is enough, because the contract can't change. Returns the state it
+ * started in, for the settings.
+ */
+export async function assertSafeBoard<L>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  providers: { publicDataProvider: { queryDeployContractState: (address: string) => Promise<any> } },
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   compiledContract: any,
   address: string,
-) {
-  const read = await providers.publicDataProvider.queryContractState(address);
+  template: Template<L>,
+): Promise<L> {
+  const read = await providers.publicDataProvider.queryDeployContractState(address);
   if (read === null) throw new Error('No contract at this address');
   const state: ContractState = read.contractState.deserialize({ v9: ContractState });
   const error = boardError(state, ContractExecutable.make(compiledContract).getProvableCircuitIds() as string[]);
   if (error !== null) throw new Error(error);
-  return state.data;
+  const { data } = RuntimeContractState.deserialize(state.serialize());
+  const settings = await startingState(data, template);
+  if (settings === null) {
+    throw new Error("This board didn't start empty, or its settings aren't ones this app allows, so rewards on it aren't safe.");
+  }
+  return settings;
+}
+
+/** The decoded state if `data` is exactly what the template's constructor makes, else null. */
+export async function startingState<L>(data: ChargedState, template: Template<L>): Promise<L | null> {
+  try {
+    const settings = template.ledger(data);
+    // Our constructors use neither the caller's key nor their private state.
+    const context = createConstructorContext({}, '00'.repeat(32));
+    const expected = await template.contract.initialState(context, ...template.args(settings));
+    return sameBytes(dataBytes(data), dataBytes(expected.currentContractState.data)) ? settings : null;
+  } catch {
+    return null; // it doesn't decode, or the constructor refuses the settings
+  }
+}
+
+function dataBytes(data: ChargedState): Uint8Array {
+  const state = new RuntimeContractState();
+  state.data = data;
+  return state.serialize();
 }
 
 /** A deploy transaction for `initialState`, with its authority emptied. */

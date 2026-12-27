@@ -26,6 +26,7 @@ import { getConfig } from '../config.js';
 import { MidnightWalletProvider, resolveWallet, syncWallet, waitForNightThenDust } from '../wallet.js';
 import { buildProviders, ledgerState, type BountyProviders } from '../providers.js';
 import {
+  BountySignedRecordContract,
   CompiledBountySignedRecordContract,
   CompiledTestTokenContract,
   bountySignedRecordLedger,
@@ -36,6 +37,7 @@ import {
 } from '../../contract/index.js';
 import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 import {
+  bountyWitnesses,
   createBountyPrivateState,
   randomScalar,
   NO_ANSWER,
@@ -130,7 +132,11 @@ describe(`bounty_signed_record on ${config.networkId}`, () => {
       args: [color.bytes, MIN_REWARD, MIN_WINDOW],
     });
     address = bounty.deployTxData.public.contractAddress;
-    await assertSafeBoard(alice.prov, CompiledBountySignedRecordContract, address); // on chain, nobody can change it
+    await assertSafeBoard(alice.prov, CompiledBountySignedRecordContract, address, {
+      contract: new BountySignedRecordContract(bountyWitnesses),
+      ledger: bountySignedRecordLedger,
+      args: (s) => [s.rewardColor, s.minReward, s.minWindow],
+    }); // on chain, as deployed, and nobody can change it
 
     const keys = encryptionKeys(alice.wallet, bob.wallet);
     for (const [to, amount] of [[alice, REWARD], [bob, STAKE]] as const) {
