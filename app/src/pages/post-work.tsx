@@ -121,7 +121,7 @@ function PostWorkForm() {
           <span className="text-lg leading-snug font-semibold break-words">{shownTitle}</span>
           <Amount value={parsedReward !== null ? amount(parsedReward) : "–"} className="text-3xl" />
           <ul className="m-0 flex list-disc flex-col gap-1.5 pl-4.5 text-sm text-fg-2 marker:text-faint">
-            <li>{firstToClaim ? "Anyone can claim it; you can release a claim before they submit" : "You read applications and pick who works on it"}</li>
+            <li>{firstToClaim ? "Anyone can claim it; you can cut a claim short, with notice" : "You read applications and pick who works on it"}</li>
             <li>They have {days(deliver) ? span(days(deliver)!) : "–"} to deliver</li>
             <li>You have {days(review) ? span(days(review)!) : "–"} to review, or they're paid anyway</li>
             <li>{input.arbiter ? `An arbiter can overturn a rejection within ${days(appeal) ? span(days(appeal)!) : "–"}` : "No arbiter: a rejection reopens the work"}</li>
@@ -177,7 +177,7 @@ function PostWorkForm() {
               </div>
               <span className="text-[13px] text-muted">
                 {firstToClaim
-                  ? "For small, well-defined tasks. Anyone can claim it at once; if a claim goes nowhere, you can release it before they submit."
+                  ? "For small, well-defined tasks. Anyone can claim it at once; if a claim goes nowhere, you can cut it short, with notice."
                   : "Applications with a plan arrive on this bounty's page, where you can chat with each applicant and assign one of them."}
               </span>
             </fieldset>

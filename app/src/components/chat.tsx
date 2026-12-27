@@ -65,11 +65,16 @@ export interface Inbound extends OpenedApplication {
   at: number;
 }
 
+/** A contact key as text, to compare or remember it. */
+export const contactId = (p: Point): string => `${p.x}:${p.y}`;
+
 const inboxes = new Map<string, Store<Inbound[] | null>>();
 /**
  * A poster's applications for one bounty, opened with their key; one store
- * per inbox tag. The latest code from each applicant (by pseudonym) wins, so
- * re-applying replaces. The ledger is only used for the bounty's poster key,
+ * per inbox tag. The latest code from each applicant (by pseudonym and contact
+ * key) wins, so re-applying replaces. An honest applicant's contact key never
+ * changes, so the same pseudonym with another key is somebody else and stays a
+ * separate entry (third audit). The ledger is only used for the bounty's poster key,
  * which never changes.
  */
 export function inboxStore(tag: string, state: WorkLedger, address: string, v: WorkView, posterSeed: Uint8Array): Store<Inbound[] | null> {
@@ -81,7 +86,7 @@ export function inboxStore(tag: string, state: WorkLedger, address: string, v: W
       (apps) => {
         const latest = new Map<string, Inbound>();
         for (const a of apps) {
-          const k = a.pseudonym.join(",");
+          const k = `${a.pseudonym.join(",")}:${contactId(a.contact)}`;
           const prev = latest.get(k);
           if (!prev || prev.at < a.at) latest.set(k, a);
         }
@@ -206,7 +211,7 @@ export function ChatBox({ ch, other, beforeSend }: { ch: Channel; other: string;
         </div>
         <span className="flex items-center gap-1.5 text-[12px] text-faint">
           <Lock aria-hidden="true" className="size-3" />
-          {tooLong ? <span className="text-warn">Keep it under {MESSAGE_MAX} characters.</span> : "Encrypted in this browser. Relays carry it but can't read it or tell who you are."}
+          {tooLong ? <span className="text-warn">Keep it under {MESSAGE_MAX} characters.</span> : "Encrypted in this browser. Relays carry it and can't read it, but they do see your IP address."}
         </span>
         {error && <span className="text-sm text-bad">{error}</span>}
       </form>

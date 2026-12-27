@@ -583,7 +583,7 @@ function BoardCard(props: {
       <CardHeader>
         <CardTitle>Bounties</CardTitle>
         <CardDescription>
-          Every bounty on this contract, streamed from the indexer. Solving takes one transaction:
+          Every bounty on this contract, streamed from the indexer. Solving takes two transactions, a few minutes apart: a commitment to the answer, then
           the proof checks your answer, encrypts it to the poster, and pays you the reward.
         </CardDescription>
       </CardHeader>

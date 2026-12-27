@@ -37,6 +37,14 @@ describe("sanitize (second audit, S1)", () => {
     expect(cleanTitle(tricky)).toBe("Payyas me");
     expect(hadHiddenCharacters("plain")).toBe(false);
   });
+  it("strips every character that draws as nothing, but doesn't flag an emoji (third audit)", () => {
+    for (const cp of [0x00ad, 0x034f, 0x180e, 0x2060, 0x2061, 0x2063, 0x3164, 0xe0041]) {
+      const text = `a${String.fromCodePoint(cp)}b`;
+      expect(hadHiddenCharacters(text), cp.toString(16)).toBe(true);
+      expect(cleanTitle(text), cp.toString(16)).toBe("ab");
+    }
+    expect(hadHiddenCharacters("⛵\uFE0F")).toBe(false);
+  });
   it("keeps line breaks in a question but not in a title", () => {
     expect(cleanTitle("a\n\nb")).toBe("a b");
     expect(cleanDetails("a  \n\n\n\nb\t c")).toBe("a\n\nb  c");

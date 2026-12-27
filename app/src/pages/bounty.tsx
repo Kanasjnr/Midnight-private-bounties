@@ -19,6 +19,7 @@ import { statusOf } from "~/lib/board";
 import { ago, amount, dateTime, short, span } from "~/lib/format";
 import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import { href, type Route } from "~/router";
+import { useTx } from "~/tx";
 import { useSession } from "~/session";
 import { Loading } from "~/pages/board";
 import { TemplateBounty } from "~/pages/template-bounty";
@@ -141,6 +142,7 @@ function Details({ b, extra }: { b: BountyView; extra?: [ReactNode, ReactNode][]
 function SolverView({ b }: { b: BountyView }) {
   const { state, deployment, now, colorHex, run, solvedHere, hidden } = useSession();
   const { proving } = useMidnightProviders();
+  const tx = useTx();
   const [answer, setAnswer] = useState("");
   const { contract, providers, address, busy } = deployment;
   if (!state || !address) return null;
@@ -162,7 +164,7 @@ function SolverView({ b }: { b: BountyView }) {
 
   const submit = async () => {
     if (!contract || !providers || !colorHex) return;
-    const ok = await run("Submitting answer", title, () => submitAnswer(contract, providers, address, b.id, answer, colorHex), {
+    const ok = await run("Submitting answer", title, () => submitAnswer(contract, providers, address, b.id, answer, colorHex, () => tx.report("waiting")), {
       href: () => href({ name: "bounty", address, id: b.idHex }),
     });
     if (ok) {
@@ -257,8 +259,9 @@ function SolverView({ b }: { b: BountyView }) {
             </p>
           )}
           <p className="m-0 text-sm text-faint">
-            The proof is made on your machine. Expect a few minutes in all, with one approval in your wallet. You only need DUST for
-            the fee: the reward is paid in the same transaction.
+            It takes two approvals in your wallet, about {span(state.commitDelay + 120n)} apart: first you commit to your answer without
+            showing it, then you submit it. That's what stops the poster from reading your answer on its way in and claiming the
+            reward first. Keep this tab open. You only need DUST for the fees.
           </p>
         </section>
         </WalletGate>

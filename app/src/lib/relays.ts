@@ -13,6 +13,8 @@ import { CHAT_KIND } from "~/midnight/chat";
 export const RELAYS = ["wss://relay.primal.net", "wss://relay.snort.social", "wss://nos.lol", "wss://nostr.mom", "wss://offchain.pub"];
 
 const CACHE_MAX = 500;
+/** Larger than any message or application the app sends; anything bigger is junk. */
+const EVENT_MAX = 32_768;
 let pool: SimplePool | null = null;
 const getPool = () => (pool ??= new SimplePool({ enablePing: true, enableReconnect: true }));
 
@@ -40,6 +42,7 @@ function entry(tag: string) {
   let events = cached(tag);
   let publish: ((v: Event[]) => void) | null = null;
   const add = (ev: Event) => {
+    if (ev.content.length > EVENT_MAX) return;
     if (ev.kind !== CHAT_KIND || !ev.tags.some((t) => t[0] === "z" && t[1] === tag) || events.some((x) => x.id === ev.id)) return;
     events = [...events, ev].slice(-CACHE_MAX);
     storage.set(cacheKey(tag), JSON.stringify(events));

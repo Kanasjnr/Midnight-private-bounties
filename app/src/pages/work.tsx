@@ -34,16 +34,17 @@ import {
   type WorkView,
 } from "~/midnight/work-api";
 import { href, type Route } from "~/router";
+import { OtherToken } from "~/components/other-token";
 import { useSession } from "~/session";
 import { Countdown } from "~/components/countdown";
 import { Loading } from "~/pages/board";
 import { Amount, Button, Chip, CopyButton, Facts, Field, Input, LinkButton, Panel, Prose, StatusText, Textarea, Visibility } from "~/components/ui";
 import { WalletGate } from "~/components/wallet-gate";
 import { canBrowse } from "~/midnight/read-only";
-import { ChatBox, useChannel, useInbox, type Inbound } from "~/components/chat";
+import { ChatBox, contactId, useChannel, useInbox, type Inbound } from "~/components/chat";
 import { applicationEvent, contactKey, inboxTag } from "~/midnight/chat";
 import { send } from "~/lib/relays";
-import { useLocalSet } from "~/hooks/use-local-value";
+import { useLocalSet, useLocalValue } from "~/hooks/use-local-value";
 import { constantStore, promiseStore, useStore } from "~/lib/store";
 
 export function WorkPage({ route }: { route: Extract<Route, { name: "work" }> }) {
@@ -77,7 +78,7 @@ function Note({ text, action, to }: { text: string; action: string; to: string }
 const ACTION_LABELS: Record<WorkAction, string> = {
   claim: "Claiming work",
   assign: "Assigning work",
-  release: "Releasing the claim",
+  release: "Giving notice",
   submit: "Submitting work",
   approve: "Approving work",
   reject: "Rejecting work",
@@ -122,6 +123,7 @@ function WorkDetail({ v }: { v: WorkView }) {
             )}
           </header>
 
+          <OtherToken color={work.state!.rewardColor} />
           {role === "poster" && <PosterActions v={v} />}
           {role === "contributor" && <ContributorActions v={v} />}
           {role === "arbiter" && v.status === WorkStatus.REJECTED && (
@@ -469,11 +471,11 @@ function PosterActions({ v }: { v: WorkView }) {
           <p className="m-0 text-muted">
             Assigned to <span className="font-mono text-fg-2">{short(toHex(state.works.lookup(v.id).contributor), 6, 4)}</span>, a pseudonym for this bounty
             only. <Countdown deadline={v.until} before="They have" after="Their window ended" />
-            {v.terms.firstToClaim && ". You can release the claim before they submit, if it's going nowhere."}
+            {v.terms.firstToClaim && ". If it's going nowhere you can cut it short: they keep at least " + span(state.slack) + " to deliver, then anyone can reopen it."}
           </p>
           {v.terms.firstToClaim && (
             <div>
-              <Act v={v} a="release" variant="ghost" label="Release the claim" call={() => release(contract, v)} />
+              <Act v={v} a="release" variant="ghost" label="Give notice" call={() => release(contract, v, state, now)} />
             </div>
           )}
         </Section>
@@ -582,7 +584,7 @@ function Applications({ v }: { v: WorkView }) {
       ) : (
         <div className="flex flex-col gap-4">
           {[...extra, ...all].map((a) => (
-            <Contact key={a.pseudonym.join(",")} v={v} a={a} assignable />
+            <Contact key={`${toHex(a.pseudonym)}:${contactId(a.contact)}`} v={v} a={a} assignable />
           ))}
         </div>
       )}
@@ -606,22 +608,33 @@ function PosterMessages({ v }: { v: WorkView }) {
   const { work } = useSession();
   const inbox = useInboxFor(v);
   const assigned = v.status !== WorkStatus.OPEN ? toHex(work.state!.works.lookup(v.id).contributor) : null;
-  const list = [...(inbox ?? [])].sort((a, b) => Number(toHex(b.pseudonym) === assigned) - Number(toHex(a.pseudonym) === assigned));
+  const [pinned] = useLocalValue(contactPin(work.address, v.idHex));
+  const claims = (inbox ?? []).filter((a) => toHex(a.pseudonym) === assigned);
+  // The assigned pseudonym is public, so anyone can write under it. The
+  // contributor is the one whose key was remembered when they were assigned.
+  const isContributor = (a: Inbound) => toHex(a.pseudonym) === assigned && (pinned ? contactId(a.contact) === pinned : claims.length === 1);
+  const unsure = !pinned && claims.length > 1;
+  const list = (inbox ?? []).filter((a) => !pinned || toHex(a.pseudonym) !== assigned || isContributor(a)).sort((a, b) => Number(isContributor(b)) - Number(isContributor(a)));
   if (inbox === null || list.length === 0) return null;
   return (
     <Section title="Messages">
+      {unsure && <p className="m-0 text-sm text-warn">More than one person is writing as the contributor, and this browser can't tell which is real. Don't share anything private here.</p>}
       {list.map((a) => (
-        <Contact key={a.pseudonym.join(",")} v={v} a={a} assignable={false} contributor={toHex(a.pseudonym) === assigned} />
+        <Contact key={`${toHex(a.pseudonym)}:${contactId(a.contact)}`} v={v} a={a} assignable={false} contributor={isContributor(a)} />
       ))}
     </Section>
   );
 }
+
+/** Where the assigned contributor's chat key is remembered. It's a public key, so browser storage is fine. */
+const contactPin = (address: string | null, idHex: string) => `private-bounties-app:contributor:${address}:${idHex}`;
 
 function Contact({ v, a, assignable, contributor = false }: { v: WorkView; a: Inbound; assignable: boolean; contributor?: boolean }) {
   const { work, now } = useSession();
   const b = usePosterKey(v);
   const ch = useChannel(b, a.contact, v.id);
   const [open, setOpen] = useState(contributor);
+  const [, pin] = useLocalValue(contactPin(work.address, v.idHex));
   const intro = v.terms.firstToClaim;
   return (
     <Panel tone={contributor ? "navy" : "plain"} className="flex flex-col gap-3 px-5 py-4">
@@ -645,7 +658,7 @@ function Contact({ v, a, assignable, contributor = false }: { v: WorkView; a: In
       {a.plan && <Prose text={cleanDetails(a.plan)} />}
       {!intro && <span className="text-[13px] text-faint">The name and links are what they wrote; nothing here checks them.</span>}
       <div className="flex flex-wrap items-center gap-3">
-        {assignable && <Act v={v} a="assign" label="Assign them" call={() => assign(work.contract!, v, a.pseudonym, now)} />}
+        {assignable && <Act v={v} a="assign" label="Assign them" call={() => assign(work.contract!, v, a.pseudonym, now).then((r) => (pin(contactId(a.contact)), r))} />}
         <Button variant="ghost" onClick={() => setOpen(!open)}>
           {open ? "Hide chat" : "Chat"}
         </Button>

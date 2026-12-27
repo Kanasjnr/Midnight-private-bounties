@@ -48,18 +48,20 @@ const nowSec = (): bigint => BigInt(Math.floor(Date.now() / 1000));
 type Run = (ctx: CircuitContext<PS>) => Promise<{ context: { callContext: { currentQueryContext: { state: unknown } } } }>;
 class Board {
   data!: unknown;
+  /** Block time later calls see, in seconds; undefined follows the clock. */
+  time: bigint | undefined;
   private constructor(private readonly t: Template) {}
   static async create(t: Template, poster: PS): Promise<Board> {
     const b = new Board(t);
     const c = t === "factor" ? new Factor.Contract(witnesses) : new Signed.Contract(witnesses);
-    b.data = (await c.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, 1n, 0n)).currentContractState.data;
+    b.data = (await c.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, 1n, 0n, ...((t === "factor" ? [60n] : []) as [bigint]))).currentContractState.data;
     return b;
   }
   get ledger(): TemplateLedger {
     return this.t === "factor" ? Factor.ledger(this.data as never) : Signed.ledger(this.data as never);
   }
   private ctx(circuitId: string, pk: string, ps: PS): CircuitContext<PS> {
-    return createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: this.data as never, privateState: ps });
+    return createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: this.data as never, privateState: ps, ...(this.time === undefined ? {} : { time: Number(this.time) }) });
   }
   async call(circuitId: string, pk: string, ps: PS, fn: Run): Promise<void> {
     const res = await fn(this.ctx(circuitId, pk, ps));
@@ -91,8 +93,14 @@ async function posted(t: Template, args: (salt: Uint8Array, key: bigint) => Run)
 
 async function submitAs(board: Board, t: Template, id: Uint8Array, answer: bigint[], signature: SchnorrSignature = NO_SIGNATURE) {
   const ps = { ...newPrivateState(), answer, signature };
+  const usableAt = nowSec() + 65n;
+  board.time = undefined;
+  if (t === "factor") {
+    await board.call("commit", SOLVER_PK, ps, (ctx) => factorCircuits.commit(ctx, Factor.pureCircuits.commitmentFor(id, ps.sk, answer), usableAt));
+    board.time = usableAt;
+  }
   const fn = (ctx: CircuitContext<PS>) =>
-    t === "factor" ? factorCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n)) : signedCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n));
+    t === "factor" ? factorCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n), usableAt) : signedCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n));
   return { error: await board.errorOf("submit", SOLVER_PK, ps, fn), run: () => board.call("submit", SOLVER_PK, ps, fn) };
 }
 

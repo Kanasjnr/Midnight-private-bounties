@@ -52,6 +52,10 @@ verification checklist.
   derived from a fresh salt and the poster's secret (`bountyIdFor`), so a
   pending post can't be front-run with its own ID. See
   `docs/security-audit-2.md`.
+- **Commit, then submit.** `submitAnswer` commits to the answer, waits until the
+  commitment is usable (about four minutes), then submits. Otherwise the poster
+  could read the answer in the pending transaction and claim the reward first. A
+  retry reuses the commitment. See `docs/security-audit-3.md`.
 - **Pre-checks.** Every solve, refund and decrypt check on the board comes
   from `actionError`, which `src/__tests__/private-bounties-circuits.test.ts`
   checks against the real compiled circuit, in memory, over the whole flow.
