@@ -26,7 +26,7 @@ import type { PrivateStateStorage } from "./private-state";
 export { Contract, ledger, pureCircuits, type Ledger };
 
 /** Every provable circuit, i.e. every ZK key set copy-zk.mjs serves. */
-export type PrivateBountiesCircuits = "postBounty" | "submit" | "refund";
+export type PrivateBountiesCircuits = "postBounty" | "commit" | "submit" | "refund";
 
 /**
  * Private state is whatever examples/private-bounties/contract/witnesses.ts builds.
