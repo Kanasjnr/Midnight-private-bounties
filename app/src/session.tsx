@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { combineLatest, defer, map } from "rxjs";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useDeployment, type Deployment } from "@/hooks/use-deployment";
@@ -52,21 +52,20 @@ import {
 } from "~/midnight/verified-api";
 import { answerItem, templateItem, workItem, type BoardItem } from "~/lib/items";
 import { readOnlyIndexer } from "~/midnight/read-only";
+import type { BoardCode } from "~/lib/board-code";
+import { createBoard, nextStage, parseProgress, type CreateProgress, type CreateStage } from "~/lib/create-board";
+import { errorMessage } from "@/lib/errors";
+import { storage } from "@/lib/storage";
 import type { BoardAddresses } from "~/midnight/backup";
 import { instrument, useTx } from "~/tx";
+
+/** What a new board's owner starts with, enough to post a few bounties. */
+export const FIRST_TOKENS = 1_000n;
 
 const TOKEN_KEY_PREFIX = "private-bounties-app:token-address:";
 
 interface DeployInput {
   tokenAddress: string;
-}
-
-/** The addresses in a board's code. */
-export interface BoardCode {
-  verified: string;
-  work: string | null;
-  factor: string | null;
-  signed: string | null;
 }
 
 export interface Session {
@@ -79,6 +78,8 @@ export interface Session {
   browsing: boolean;
   /** Show a board from its code: joins it when the wallet is ready, else just reads it. */
   openBoard: (code: BoardCode) => void;
+  /** Starting a new board, part by part. */
+  creation: Creation;
   /** The joined board's public ledger, live from the indexer. */
   state: Ledger | null;
   stateError: Error | null;
@@ -102,7 +103,7 @@ export interface Session {
   read: ReturnType<typeof useLocalSet>;
   solvedHere: ReturnType<typeof useLocalSet>;
   /** One transaction at a time, shown in the tray. Resolves to null when it failed. */
-  run: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string }) => Promise<T | null>;
+  run: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: false }) => Promise<T | null>;
   deployToken: () => Promise<void>;
   mint: (amount: bigint) => Promise<void>;
   /** The board's reviewed-work contract, if it has one. */
@@ -116,9 +117,25 @@ export interface Session {
   backup: BackupStatus;
 }
 
+export interface Creation {
+  /** What has landed. Empty when no board is being made. */
+  progress: CreateProgress;
+  /** The part running now: a transaction, or opening the finished board. */
+  running: CreateStage | "open" | null;
+  error: string | null;
+  /** False until the wallet and the keys are ready. */
+  ready: boolean;
+  /** Starts, or goes on from the part that failed. */
+  start: () => Promise<void>;
+  /** Give up on a board that's part made. */
+  cancel: () => void;
+}
+
 export interface BackupStatus {
   /** True when a joined contract's keys aren't in a backup made in this browser. */
   needed: boolean;
+  /** True when it's needed and this browser has a bounty that would be lost. */
+  due: boolean;
   /** When the last backup was made here (ISO), if ever. */
   at: string | null;
   /** Record that these contracts' keys are now backed up. */
@@ -274,7 +291,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const box: { value?: Awaited<ReturnType<typeof fn>> } = {};
     const retry = () => void run(label, subject, fn, opts);
     const ok = await deployment.run(label, async () => {
-      box.value = await tx.track(label, subject, fn, { href: opts?.href, retry });
+      box.value = await tx.track(label, subject, fn, { href: opts?.href, retry: opts?.retry === false ? undefined : retry });
     });
     // A call moves tokens, so read the balances again now.
     polls.balances.refresh();
@@ -342,8 +359,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       : null;
   const backedUp = useLocalSet(`private-bounties-app:backed-up:${networkId ?? "unknown"}`);
   const [backedUpAt, setBackedUpAt] = useLocalValue(`private-bounties-app:backed-up-at:${networkId ?? "unknown"}`);
+  const needsBackup = joined !== null && [joined.verified, joined.work, joined.factor, joined.signed].some((a) => a !== null && !backedUp.set.has(a));
   const backup: BackupStatus = {
-    needed: joined !== null && [joined.verified, joined.work, joined.factor, joined.signed].some((a) => a !== null && !backedUp.set.has(a)),
+    needed: needsBackup,
+    due: needsBackup && items.some((b) => b.mine || b.working || b.earnedHere),
     at: backedUpAt,
     mark: (addresses) => {
       backedUp.addAll(addresses);
@@ -363,14 +382,72 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       else slot.setAddress(a);
     }
   };
+  const join = (code: BoardCode) => {
+    opening.current = code;
+    return deployment.join(code.verified);
+  };
   const openBoard: Session["openBoard"] = (code) => {
-    if (providers) {
-      opening.current = code;
-      void deployment.join(code.verified);
-      return;
-    }
+    if (providers) return void join(code);
     setSavedBoard(code.verified);
     setExtras(code);
+  };
+
+  // Saved part by part, so a closed tab goes on from where it was.
+  const [savedCreation, saveCreation] = useLocalValue(`private-bounties-app:creating:${network}`);
+  const progress = useMemo(() => parseProgress(savedCreation), [savedCreation]);
+  const [creating, setCreating] = useState<Pick<Creation, "running" | "error">>({ running: null, error: null });
+  const creatingNow = useRef(false);
+  const workProviders = workSlot.providers as WorkProviders | null;
+  const creation: Creation = {
+    progress,
+    ...creating,
+    ready: providers !== null && tokenProviders !== null && workProviders !== null,
+    start: async () => {
+      if (creatingNow.current || !providers || !tokenProviders || !workProviders) return;
+      creatingNow.current = true;
+      // The tray's own retry would repeat a transaction without saving its
+      // result here, so these go without one: `start` is the retry.
+      const step = async <T,>(label: string, subject: string, fn: () => Promise<T>): Promise<T> => {
+        let failed: unknown;
+        const out = await run(label, subject, () => fn().catch((err: unknown) => Promise.reject((failed = err))), { retry: false });
+        if (failed !== undefined) throw failed;
+        return out as T;
+      };
+      setCreating({ running: nextStage(progress) ?? "open", error: null });
+      try {
+        const made = await createBoard(
+          progress,
+          {
+            token: () => step("Creating the test token", "Reward token", () => deployTestToken(tokenProviders)),
+            verified: (t) =>
+              step("Adding verified answers", "Bounty contract", () =>
+                deployPrivateBounties(instrument(providers, tx.report), tokenColor(t).bytes).then((d) => d.address),
+              ),
+            work: (t) => step("Adding reviewed work", "Reviewed-work contract", () => deployWork(workProviders, tokenColor(t).bytes).then((d) => d.address)),
+            minted: (t) => step("Getting test tokens", `${FIRST_TOKENS} TEST`, () => mintTestTokens(tokenProviders, t, FIRST_TOKENS)).then(() => undefined),
+          },
+          (p) => {
+            saveCreation(JSON.stringify(p));
+            setCreating({ running: nextStage(p) ?? "open", error: null });
+          },
+        );
+        token.remember(made.token);
+        await join({ verified: made.verified, work: made.work, factor: null, signed: null });
+        // `join` reports through the deployment, and remembers the board only once it has passed the checks.
+        if (storage.get(`private-bounties-ui:contract-address:${network}`) !== made.verified) throw new Error("The board is made, but it couldn't be opened yet.");
+        saveCreation(null);
+        setCreating({ running: null, error: null });
+      } catch (err: unknown) {
+        setCreating({ running: null, error: errorMessage(err, "That part didn't go through") });
+      } finally {
+        creatingNow.current = false;
+      }
+    },
+    cancel: () => {
+      if (creatingNow.current) return;
+      saveCreation(null);
+      setCreating({ running: null, error: null });
+    },
   };
 
   const value: Session = {
@@ -379,6 +456,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     boardAddress,
     browsing: contract === null,
     openBoard,
+    creation,
     state,
     stateError: board.error,
     ps,

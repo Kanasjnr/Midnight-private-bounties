@@ -1,5 +1,5 @@
 import path from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import wasm from "vite-plugin-wasm";
@@ -37,8 +37,9 @@ export default defineConfig({
   },
   server: {
     fs: {
-      // ../ui/src and ../contract/managed are outside this package's root.
-      allow: [path.resolve(__dirname, "..")],
+      // ../ui/src and ../contract/managed are outside this package's root, and
+      // so are the installed packages, which the fonts are served from.
+      allow: [path.resolve(__dirname, ".."), path.join(searchForWorkspaceRoot(__dirname), "node_modules")],
     },
   },
   build: {

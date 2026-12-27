@@ -140,11 +140,11 @@ function Details({ b, extra }: { b: BountyView; extra?: [ReactNode, ReactNode][]
 }
 
 function SolverView({ b }: { b: BountyView }) {
-  const { state, deployment, now, colorHex, run, solvedHere, hidden } = useSession();
+  const { state, deployment, boardAddress: address, now, colorHex, run, solvedHere, hidden } = useSession();
   const { proving } = useMidnightProviders();
   const tx = useTx();
   const [answer, setAnswer] = useState("");
-  const { contract, providers, address, busy } = deployment;
+  const { contract, providers, busy } = deployment;
   if (!state || !address) return null;
 
   const text = answer.trim();
@@ -255,7 +255,7 @@ function SolverView({ b }: { b: BountyView }) {
           </div>
           {proving.mode === "wallet" && (
             <p className="m-0 text-sm text-warn">
-              Your wallet is set to make the proof, so it sees your answer. <a href={href({ name: "setup" })} className="text-link">Prove on this machine</a> to keep it here.
+              Your wallet is set to make the proof, so it sees your answer. <a href={href({ name: "settings" })} className="text-link">Prove on this machine</a> to keep it here.
             </p>
           )}
           <p className="m-0 text-sm text-faint">
@@ -314,7 +314,7 @@ function PosterView({ b }: { b: BountyView }) {
       aside={
         <>
           <Details b={b} extra={[["Listed", "On the public board"]]} />
-          <section aria-labelledby="key-title" className="flex flex-col gap-2 rounded-[10px] border border-line p-4 text-sm">
+          <section aria-labelledby="key-title" className="flex flex-col gap-2 rounded-lg border border-line p-4 text-sm">
             <h2 id="key-title" className="m-0 text-[15px] font-semibold">
               Key for this bounty
             </h2>

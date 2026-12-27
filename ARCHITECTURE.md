@@ -442,7 +442,7 @@ flowchart TD
 
 ### Screens
 
-The app (`app/`) has the board (both kinds, all four templates), setup, choosing the kind, posting
+The app (`app/`) has the board (both kinds, all four templates), a step-by-step setup, board settings, choosing the kind, posting
 with every template, the bounty page for solver and poster, the reviewed-work page for every role
 (apply with an application code, claim, submit, review, collect, refund, overturn, reopen), My
 bounties, an issuer page that signs records into files, key backup and restore, read-only browsing with no wallet (on networks with a public indexer), a personal activity feed (Q14, with new applications and messages decrypted in the browser), and chat for reviewed work over Nostr relays (Q15).
@@ -868,9 +868,11 @@ The test token still has a normal authority: anyone can mint it, and it carries 
 
 It found three high-severity problems, all fixed the same day ([report](docs/security-audit-3.md)): a poster
 could take the answer from a pending submission, and a rigged board could lock rewards or show fake ones.
-The fixes change the contracts, so existing boards can't be joined and new ones are needed. **Not run on a
-network yet.** The first Preview run on these versions (2026-12-27) stopped before any test: syncing three new
-wallets took longer than the 45 minutes its setup allowed, which is now 150. Accepted for now: relays can link a poster's bounties (M5).
+The fixes change the contracts, so existing boards can't be joined and new ones are needed. **Run on Preview
+for verified answers (2026-12-27, [run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/52087706103)):
+5 of 6 tests pass**, among them the commit, the submit, the payout and a submit that lands after the deadline. The
+two-solver race failed: both solvers committed at the same moment, and the node rejected one commit without saying why.
+Two commits made against the same state both land in the simulator, which leaves out fees and gas, so the cause is 🔬 open. Accepted for now: relays can link a poster's bounties (M5).
 
 ### Enhancements
 

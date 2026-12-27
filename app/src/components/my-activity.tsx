@@ -243,7 +243,7 @@ export function Notifications() {
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={toggle}
-        className={cx("relative inline-flex size-8 items-center justify-center rounded-md border border-line-strong text-muted transition-colors hover:border-line-hover hover:bg-raised hover:text-fg", open && "bg-raised text-fg")}
+        className={cx("relative inline-flex size-9 items-center justify-center rounded-full border border-line-strong text-muted transition-colors hover:border-line-hover hover:bg-raised hover:text-fg", open && "bg-raised text-fg")}
       >
         <Bell aria-hidden="true" className="size-4" />
         {unread > 0 && (
@@ -257,7 +257,7 @@ export function Notifications() {
         <div aria-hidden="true" className="fixed inset-0 z-10" onClick={close} />
       )}
       {open && (
-        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-20 mt-2 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[10px] border border-line bg-surface shadow-pop">
+        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-20 mt-2 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-pop">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <span className="text-sm font-medium">Notifications</span>
             <span className="text-xs text-faint">Only you can see these</span>

@@ -1,12 +1,15 @@
 // Hash routes, so the page never reloads: a proof or a wallet approval in
 // flight keeps going while you move around.
 import { useMemo } from "react";
+import { storage } from "@/lib/storage";
 import { externalStore, useStore } from "~/lib/store";
 
 export type Route =
   | { name: "board" }
   | { name: "mine" }
   | { name: "setup" }
+  /** The board's contracts, test tokens, invites and proofs. */
+  | { name: "settings" }
   | { name: "issue" }
   | { name: "backup" }
   /** A shared board link: the network and the board code. */
@@ -25,6 +28,7 @@ export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "mine") return { name: "mine" };
   if (parts[0] === "setup") return { name: "setup" };
+  if (parts[0] === "settings") return { name: "settings" };
   if (parts[0] === "issue") return { name: "issue" };
   if (parts[0] === "backup") return { name: "backup" };
   if (parts[0] === "board" && parts.length === 3 && /^[a-z]+$/.test(parts[1]!)) return { name: "open-board", network: parts[1]!, code: parts[2]!.toLowerCase() };
@@ -59,9 +63,26 @@ export function go(route: Route): void {
   window.location.hash = href(route);
 }
 
+// The page someone was on when they were sent to setup, so setup can put them
+// back there. Kept in storage because installing a wallet needs a reload.
+const RETURN_KEY = "private-bounties-app:return-to";
+const NEEDS_SETUP: ReadonlySet<Route["name"]> = new Set(["bounty", "work", "post", "post-answer", "post-work"]);
+
+/** Where setup should lead back to, or null. */
+export function returnTo(): Route | null {
+  const r = parseRoute(storage.get(RETURN_KEY) ?? "");
+  return NEEDS_SETUP.has(r.name) ? r : null;
+}
+
+export function forgetReturn(): void {
+  storage.remove(RETURN_KEY);
+}
+
 // Guarded so this module also loads outside a browser (the Node-run tests).
 const hash = externalStore(typeof window === "undefined" ? "" : window.location.hash, (set) => {
   const onChange = () => {
+    const left = parseRoute(hash.get());
+    if (parseRoute(window.location.hash).name === "setup" && NEEDS_SETUP.has(left.name)) storage.set(RETURN_KEY, hash.get());
     set(window.location.hash);
     window.scrollTo({ top: 0 });
   };

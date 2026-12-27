@@ -24,7 +24,7 @@ export function WalletGate({ doing, children }: { doing: string; children: React
   return (
     <Panel className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
       <span className="text-muted">
-        {ready ? `Join this board to ${doing}.` : `To ${doing}, connect a wallet${status === "connected" ? " and unlock this browser's store" : ""}.`}
+        {ready ? `Join this board to ${doing}.` : status === "connected" ? `To ${doing}, enter your passphrase.` : `To ${doing}, connect a wallet.`}
       </span>
       {ready ? (
         <LinkButton href={href({ name: "setup" })} variant="ghost">
