@@ -1,11 +1,12 @@
 # Private Bounties on Midnight: Architecture
 
-**Status:** draft v0.9, 2026-11-01. Updated with the spike results (Q1 to Q12 are answered or
+**Status:** draft v0.10, 2026-12-27. Section 22 reviews what still holds after the December
+releases, and what to change before this becomes examples. Updated with the spike results (Q1 to Q12 are answered or
 decided; Q6 still needs a Lace run), the fixes from the first security audit
 ([report](docs/security-audit.md)) and the second ([report](docs/security-audit-2.md)), a title and question for every bounty (section 7), and a
 second mode, **reviewed work**, for bounties a person has to judge (section 5; spike Q13 passed in
 memory). Anything still marked 🔬 is unproven. Code blocks
-are **pseudocode, not Compact**. Midnight-specific facts were checked against the Compact
+are **pseudocode, not Compact**. Midnight-specific facts were first checked against the Compact
 standard library at `compactc-v0.31.1` and against
 [midnight-examples](https://github.com/midnightntwrk/midnight-examples) at `cb250c9`.
 
@@ -128,7 +129,7 @@ Submitted or approved work is never refundable.
 | Submission | A link, encrypted to the poster with the existing key exchange and keystream. The four field elements hold about 124 bytes, enough for a link; notes go in messages |
 | Payout | `approve` only changes the status. The contributor's `collect` receives a fresh coin of their own (it may be worth zero) and merges it first, as `submit` does (Q3), and pays reward plus coin to the caller. **Passed the Q2 leak checks on a devnet (2026-11-02):** the keys, the submitted link, the contributor's coin nonce, the payout nonce and both wallets' coin keys are not in public state, and the payout's nonce isn't the escrow coin's |
 | Arbiter | Optional, named at post time, with the same id on every bounty because it's a known party. Its only power is to overturn a rejection within the appeal window. Without an arbiter, a rejection reopens the work at once |
-| Locked rewards | Submitted work can't be refunded, so a contributor who submits and never collects leaves the reward locked for good. **Built:** each deployment sets a `collectWindow`. The contributor must collect before `until + collectWindow` (review-by, or appeal-by after an overturn), and after that the poster can `refund` submitted or approved work. Every window is capped at a year, so these times can't overflow |
+| Locked rewards | Submitted work can't be refunded, so a contributor who submits and never collects leaves the reward locked for good. **Built:** each deployment sets a `collectWindow`. The contributor must collect before `until + collectWindow` (review-by, or appeal-by after an overturn), and after that the poster can `refund` submitted or approved work. The delivery, review and appeal windows are capped at a year. **Correction (2026-12-27):** the constructor doesn't check `collectWindow` or `slack`, so a bad deployment can break payouts (section 22, F2) |
 | Squatting | In first-to-claim mode, one person can claim, let the window run out, and claim again, keeping a bounty blocked for one fee per window. **Decided (2026-11-01):** no claim deposit, so contributors never need tokens up front. Instead, applicant mode, where the poster picks, is the default, and first to claim is an option for small, well-defined tasks. In first-to-claim mode the poster can also `release` an assignment while nothing has been submitted, which reopens it. The trade-off is that a contributor released before submitting loses their effort, though no funds. `release` is built: poster only, first-to-claim only, and only while the work is assigned |
 | Messages | **Decided (2026-11-03): public Nostr relays (Q15).** Encrypted between the poster's and the contributor's per-bounty keys, signed with a Nostr key derived from each side's per-bounty key, and tagged with a thread ID derived from their shared key. The app writes to four or five relays and merges what comes back. No contract change, no fees, no server; relays see the IP, timing and message count, never the parties, the bounty or the text. Chosen over on-chain messages (a transaction each) and Waku (its JS SDK looks unmaintained) |
 | Reminders | Worked out in the browser from the windows in public state, with no bot or server |
@@ -188,7 +189,7 @@ pulls in its Schnorr module.
 
 ![Contract modules: three template contracts importing shared escrow, deadline, ECDH, stream-cipher and pseudonym modules](docs/images/contract-modules.svg)
 
-There are no cross-contract calls on this stack, and none are needed. The test token is an
+Ledger 9 has cross-contract calls, but this design doesn't need them. The test token is an
 ordinary shielded coin, and a template contract only checks its color.
 
 ### Ledger state (pseudocode)
@@ -561,16 +562,16 @@ flowchart LR
   PB --> A["<b>App</b><br/>DApp Connector<br/>Indexer subscriptions<br/>midnight-js providers<br/>Persistent private state"]
 ```
 
-| Feature | Its job here | In midnight-examples today (`cb250c9`) |
+| Feature | Its job here | In midnight-examples today (`382fba5`, 2026-12-26) |
 |---|---|---|
 | Witnesses and private state | Answer, `e`, the solver's coin nonce and key `b` never leave the device | Every example |
 | Selective disclosure (`disclose`) | Only `E`, `c`, status and commitments go public | Every example |
 | Commitments and hashing (`persistentHash`, `transientHash`) | Pseudonyms, checker, keystream | Many |
 | ZK check of off-chain data | The checker runs inside the proof, before payout | zk-loan, calculator |
-| Jubjub ops in-circuit (`ecMulGenerator`, `ecMul`) | Key exchange to the poster | **New use.** Only zk-loan, to verify Schnorr signatures |
-| Verifiable encryption | Proves `c` encrypts the checked answer | **New** |
+| Jubjub ops in-circuit (`ecMulGenerator`, `ecMul`) | Key exchange to the poster | **New use.** Only zk-loan, to verify Schnorr signatures. `voting` encrypts ballots, but off-circuit |
+| Verifiable encryption | Proves `c` encrypts the checked answer | **New.** `voting` says its proof can't see inside its encrypted ballots |
 | Shielded escrow (`receiveShielded`, `insertCoin`, `mergeCoin`, `sendShielded`) | Reward escrow and unlinkable payout, in one transaction for the solver | shielded-chips (committed player escrow), private-tip-jar, token-transfers. **New here:** a third party claims, and in v2 the price is hidden |
-| Block time (`blockTimeLt`, `blockTimeGte`) | Submit window and refund, in Unix seconds (verified) | **New.** No example uses it |
+| Block time (`blockTimeLt`, `blockTimeGte`) | Submit window and refund, in Unix seconds (verified) | `voting`, for its voting and counting windows. **New here:** refunds, and two-sided window checks |
 | Modules (`import ... prefix`) | Shared building blocks | zk-loan only |
 | Pure circuits in JS | Browser pre-check and decryption with the exact circuit math | zk-loan (`schnorrChallenge`) |
 | Shielded token minting (`mintShieldedToken`) | Test reward token | private-tip-jar, shielded-chips, token-transfers |
@@ -653,6 +654,7 @@ flowchart LR
 | Bounty ID squatting | Fixed in the second audit (L3). `postBounty` derives the ID in the circuit from a secret salt and the poster's identity secret, so someone who copies a pending post gets a different ID and the poster's post still lands |
 | Board spam | Listings are permanent and up to the ledger's 32 KiB cell each. A deploy-time minimum reward and minimum open window make each post lock capital, not only fees (second audit, L1) |
 | A misleading listing | The text is the poster's word, not checked. The app shows the on-chain parameters as the authoritative ones, and a wrong answer is rejected before anything is proved, so a solver loses effort, not funds (second audit, S1, planned) |
+| The board's deployer swaps a circuit | **Open (section 22, F1).** Midnight.js makes the deployer the contract's maintenance authority, with one key. Whoever holds it can replace a circuit's verifier key, and so take escrowed rewards |
 | Poster loses key `b` | Key backup in the app: one file with every board contract's private state, exported by midnight-js and encrypted under the passphrase. A new browser restores it before or after joining |
 | `transientHash` changes at a hard fork | The poster's app decrypts as soon as a bounty is solved, keeps the plaintext, and pins its runtime version |
 | A buyer re-shares purchased data (v2) | Inherent to selling data. Out of scope |
@@ -681,17 +683,17 @@ Every public network runs Ledger 9: Mainnet moved on 2026-11-06, Preview was res
 the same week, and Preprod moved on 2026-11-09 in an in-place upgrade (its contracts and balances
 carried over). **The project targets Ledger 9 only**; spike Q16 showed the contracts need only
 mechanical changes ([Q16](spike/q16-ledger9/RESULTS.md)). The last Ledger 8 build stays reachable
-at the `ledger-8-final` tag. Versions follow midnight-examples' `toolchain.json` at `953f864` (2026-11-23).
+at the `ledger-8-final` tag. Versions follow midnight-examples' `toolchain.json` at `382fba5` (2026-12-26).
 
 | Component | Version (Mainnet, Preview, Preprod) |
 |---|---|
-| Compact compiler | 0.36.1, language 0.28 (`compact compile +0.36.1 ...`): a patch release that fixes key generation for some circuits using `JubjubScalar` |
-| `@midnight-ntwrk/compact-runtime` | 0.21.0 |
-| Midnight.js | 5.0.1 (Node 22.12 or later); `ledger-v9` 1.0.2 and `onchain-runtime-v4` 4.0.2 underneath |
+| Compact compiler | 0.37.0, language 0.29 (`compact compile +0.37.0 ...`). Boards deployed from 0.36.1 builds should be redeployed: a recompile can change verifier keys |
+| `@midnight-ntwrk/compact-runtime` | 0.22.0 |
+| Midnight.js | `@midnightntwrk/midnight-js-*` 6.0.0 (Node 22.12 or later); `ledger-v9` 1.0.2 and `onchain-runtime-v4` 4.0.2 underneath |
 | Wallet SDK | `@midnightntwrk/wallet-sdk` 2.0.1 |
 | DApp Connector API | 4.1.0 |
 | Ledger | `@midnightntwrk/ledger-v9` |
-| Node / indexer / proof server | 2.1.101 / 4.4.101 / 9.0.2 |
+| Node / indexer / proof server | 2.1.101 / 4.4.101 / 9.0.2 on Preview and the local devnet. Preprod and Mainnet run node 2.1.300 |
 | Networks | Preview for testing (Preprod works too, through Blockfrost). The examples' local devnet runs Ledger 9 since their `953f864` (node 2.1.101, indexer 4.4.101); our devnet suites still run on Preview at the gate into `main` |
 | Block time | Seconds since the Unix epoch (`blockTimeLt`/`Gte` take a `Uint<64>`) |
 
@@ -712,8 +714,8 @@ What moving to Ledger 9 changes here, from Q16:
   `postBounty` on Preview was rejected with `Custom error: 104`, the code the issue produces. It
   depends on the chain's tree position, which is why Q16's posts landed. The fix was validated
   upstream on 2026-11-13 and so far ships only in release candidates (`ledger-v9` 1.0.2-rc.0,
-  Midnight.js 5.0.1-rc.1). **Fixed in the final releases** we now use: `ledger-v9` 1.0.2 (2026-11-16)
-  and Midnight.js 5.0.1 (2026-11-17).
+  Midnight.js 5.0.1-rc.1). **Fixed in the final releases**, `ledger-v9` 1.0.2 (2026-11-16)
+  and Midnight.js 5.0.1 (2026-11-17), so also in the 6.0.0 we now use.
 - **New in Ledger 9 and not used yet:** contract events (the activity feed could read them instead
   of comparing states), ECDSA over secp256k1 and Keccak (a signed-record issuer could use an
   ordinary secp256k1 key), and cross-contract calls (unshielded only so far, so they don't help a
@@ -788,3 +790,75 @@ flowchart LR
 - midnight-examples `shielded-chips/contract/roulette.compact`: committed escrow and payout-nonce privacy
 - midnight-examples `zk-loan/contract/schnorr.compact`: Jubjub ops, scalar reduction, modules, pure circuits
 - Midnight docs: https://docs.midnight.network
+
+## 22. Review, 2026-12-27: what holds, what doesn't, what's next
+
+Checked against the Compact 0.37.0 and 0.38.0 release notes, Midnight.js 6.0.0, the docs'
+compatibility matrix and midnight-examples at `382fba5`. The move to 0.37.0 and Midnight.js 6.0.0 was
+made the same day: typechecks, all 64 simulator tests, the 72 UI tests and the 36 app tests pass. **Not
+run yet on these versions:** a build with proving keys, and the Preview suites.
+
+### What holds
+
+- **The core design:** checker, key exchange, encryption and payout in one proof and one transaction.
+- **The contract code:** all five contracts compile on 0.37.0 and 0.38.0 with only the language
+  pragma changed (0.29 and 0.30).
+- **The payout trick:** merging the solver's fresh coin first is still what upstream documents.
+- **The novelty:** no example does an in-circuit key exchange or verifiable encryption, or lets a third
+  party claim a shielded escrow.
+
+### What doesn't hold
+
+| Was | Now |
+|---|---|
+| Compiler 0.36.1, runtime 0.21.0, Midnight.js 5.0.1 | **Moved** to 0.37.0, 0.22.0 and 6.0.0, as in the networks' matrix and the examples. They move together: Midnight.js 6 refuses 0.36 artifacts |
+| `@midnight-ntwrk/midnight-js-*` | `@midnightntwrk/midnight-js-*`; the old scope stops at 5.0.1. On 0.37.0 the Compact runtime keeps the old scope |
+| Node 2.1.101 everywhere | Preprod and Mainnet run 2.1.300; Preview is on 2.1.101 |
+| Block time is new to the examples | `voting` uses it, along with Merkle trees and nullifiers |
+| `main` is the current build | `main` is still the Ledger 8 build, which no network runs. The Ledger 9 work is on `next-release` |
+
+**Stay off 0.38.0 for now.** It renames the runtime package, and the matrix still lists 0.37.0.
+
+### Fix before splitting
+
+| # | Finding | Fix |
+|---|---|---|
+| F1 | **The deployer can change the rules.** No deploy call here passes a `signingKey`, so Midnight.js installs a single-key maintenance authority. Its holder can replace `submit` or `refund` while rewards are locked | Give up the authority after deploying (an empty committee with threshold 1, never 0), show each board's authority in the app, and test that updates are then refused. The cost: a board can't be upgraded, so a new toolchain means a new board |
+| F2 | **`bounty_reviewed_work`'s constructor checks nothing.** `collectWindow` near the `Uint<64>` limit makes the cast fail in both `collect` and `refund`, locking the reward. Zero means silence never pays, and `slack` of zero blocks every claim | Require both to be above zero and at most a year, with simulator tests |
+| F3 | **Refunds are linkable** to a poster someone already suspects | Merge the poster's fresh coin first, as `submit` does. Probably k = 16 instead of 15; measure it |
+
+### Enhancements
+
+| Change | Why | Status |
+|---|---|---|
+| Use the standard library's `jubjubSchnorrVerify` instead of the vendored `schnorr.compact` | Less custom cryptography to teach and audit | 🔬 Signing must match its challenge, and existing signed records may stop verifying |
+| Type curve scalars as `JubjubScalar` from the witness on | Drops the `Field` casts and the 248-bit workaround | Small |
+| Emit a `Misc` event (32-byte name, 256-byte payload) with the bounty ID for each action | The feed wouldn't have to compare whole contract states | 🔬 The indexer's `contractEvents` query is in beta; measure the cost |
+| secp256k1 or P-256 issuers for `signed-record` | Issuers could use ordinary keys | 🔬 Proving cost unknown |
+| Private offers with a hidden price (v2) | The strongest privacy feature not built yet | After the split |
+
+**Ledger 10 is experimental, with no public network.** It would replace `QualifiedShieldedCoinInfo` and
+`insertCoin` with plain `ShieldedCoinInfo`, so the escrow module needs a rewrite (it already fails to
+compile with `--feature-ledger-10`). It also adds in-circuit proof verification, which might allow
+checkers that aren't fixed at deploy time. Keep coin handling inside `escrow.compact` so only that
+file and the ledger declarations change.
+
+### The examples to split out
+
+| Order | Example | Why |
+|---|---|---|
+| 1 | Verifiable encryption, with the key exchange | New, small and reusable. The two make little sense apart |
+| 2 | Third-party escrow: claim, deadline, refund, unlinkable payout | New as a whole; folds in the block-time example |
+| 3 | Private Bounties itself | The advanced example that combines them |
+
+Persistent browser state doesn't need its own example: the examples' UI template already has it.
+Each needs a `README.md`, an `AGENTS.md`, and simulator and network suites. This repo has no root
+`README.md`, `AGENTS.md` or `tutorials/` yet.
+
+### Order of work
+
+1. Move to 0.37.0 and Midnight.js 6 and regenerate `ui/` (done), and run every suite in CI.
+2. Fix F1, F2 and F3, then run a third audit pass.
+3. Finish the Lace run (Q6) and the Preprod run.
+4. Merge `next-release` into `main`.
+5. Split out the examples in the order above.
