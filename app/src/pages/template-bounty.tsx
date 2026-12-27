@@ -1,6 +1,7 @@
 // A factor or signed-record bounty. The page around the answer is the same as
 // the preimage one; what differs is the answer (two factors, or a signed
 // record file) and what the poster reads back.
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useState, type ReactNode } from "react";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { Status } from "@/midnight/private-bounties-api";
@@ -115,7 +116,7 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
 }
 
 function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
-  const { now, run, deployment, colorHex, solvedHere } = useSession();
+  const { now, run, deployment, solvedHere } = useSession();
   const { proving } = useMidnightProviders();
   const [p, setP] = useState("");
   const [q, setQ] = useState("");
@@ -156,6 +157,7 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
   };
 
   const submit = async () => {
+    const colorHex = slot.state && toHex(slot.state.rewardColor);
     if (!slot.contract || !slot.providers || !slot.address || !colorHex || !answer) return;
     const a = answer;
     const ok = await run("Submitting answer", title, () => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, colorHex), {
@@ -230,7 +232,7 @@ function RecordFacts({ record }: { record: bigint[] }) {
 }
 
 function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
-  const { colorHex, now, run, deployment, read } = useSession();
+  const { now, run, deployment, read } = useSession();
   const [answer, setAnswer] = useState<bigint[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const title = cleanTitle(v.title) || "Untitled";
@@ -295,9 +297,9 @@ function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
       <div>
         <Button
           size="lg"
-          disabled={refundErr !== null || deployment.busy !== null || !slot.contract || !colorHex}
+          disabled={refundErr !== null || deployment.busy !== null || !slot.contract || !slot.state}
           busy={deployment.busy === "Claiming refund"}
-          onClick={() => void run("Claiming refund", title, () => refundTemplate(slot.contract!, v, colorHex!))}
+          onClick={() => void run("Claiming refund", title, () => refundTemplate(slot.contract!, v, toHex(slot.state!.rewardColor)))}
         >
           Refund {v.reward !== null ? `${amount(v.reward)} TEST` : ""}
         </Button>

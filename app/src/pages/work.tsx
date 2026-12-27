@@ -88,7 +88,7 @@ const ACTION_LABELS: Record<WorkAction, string> = {
 };
 
 function WorkDetail({ v }: { v: WorkView }) {
-  const { work, now, colorHex, hidden } = useSession();
+  const { work, now, hidden } = useSession();
   const contract = work.contract;
   const title = cleanTitle(v.title) || "Untitled";
   const err = (a: WorkAction) => workActionError(a, work.state!, v, now);
@@ -183,7 +183,6 @@ function WorkDetail({ v }: { v: WorkView }) {
               <span className="text-[13px] text-faint">Only in this browser. Anyone can post anything here.</span>
             </div>
           )}
-          {colorHex === null && <p className="m-0 text-[13px] text-warn">The board's token isn't loaded yet, so collecting is disabled.</p>}
         </aside>
       </div>
     </div>
@@ -397,7 +396,7 @@ function ContributorActions({ v }: { v: WorkView }) {
 }
 
 function ContributorSteps({ v }: { v: WorkView }) {
-  const { work, now, colorHex } = useSession();
+  const { work, now } = useSession();
   const [link, setLink] = useState("");
   const bytes = new TextEncoder().encode(link.trim()).length;
 
@@ -431,7 +430,7 @@ function ContributorSteps({ v }: { v: WorkView }) {
           Collect by {dateTime(v.until + work.state!.collectWindow)}. The payout goes to your shielded balance, and nothing links it to you.
         </p>
         <div>
-          <Act v={v} a="collect" label={`Collect ${v.reward !== null ? `${amount(v.reward)} TEST` : ""}`} call={() => collect(work.contract!, v, colorHex!)} />
+          <Act v={v} a="collect" label={`Collect ${v.reward !== null ? `${amount(v.reward)} TEST` : ""}`} call={() => collect(work.contract!, v, toHex(work.state!.rewardColor))} />
         </div>
       </Section>
     );
@@ -450,7 +449,7 @@ function ContributorSteps({ v }: { v: WorkView }) {
 }
 
 function PosterActions({ v }: { v: WorkView }) {
-  const { work, now, colorHex } = useSession();
+  const { work, now } = useSession();
   const state = work.state!;
   const contract = work.contract!;
   const canRefund = workActionError("refund", state, v, now) === null;
@@ -503,7 +502,7 @@ function PosterActions({ v }: { v: WorkView }) {
             It returns to your shielded balance.
           </p>
           <div>
-            <Act v={v} a="refund" label={`Take back ${v.reward !== null ? `${amount(v.reward)} TEST` : "the reward"}`} call={() => refundWork(contract, v, colorHex!)} />
+            <Act v={v} a="refund" label={`Take back ${v.reward !== null ? `${amount(v.reward)} TEST` : "the reward"}`} call={() => refundWork(contract, v, toHex(work.state!.rewardColor))} />
           </div>
         </Section>
       )}

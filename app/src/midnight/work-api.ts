@@ -27,7 +27,7 @@ import {
   type Terms,
   type Work,
 } from "../../../contract/managed/bounty_reviewed_work/contract/index.js";
-import { assertImmutable, deployImmutable } from "../../../contract/deploy.js";
+import { assertSafeBoard, deployImmutable } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, randomScalar, witnesses } from "../../../contract/witnesses.js";
 import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/contract";
@@ -82,9 +82,21 @@ export async function deployWork(
   return { contract: deployed as unknown as WorkContract, address: deployed.deployTxData.public.contractAddress };
 }
 
+const YEAR = 31_536_000n;
+
+/**
+ * The constructor's checks on its windows, repeated on the deployed values: a
+ * deploy carries the finished state, so a deployer can skip the constructor.
+ */
+export function workSettingsError(state: Pick<Ledger, "slack" | "collectWindow">): string | null {
+  const ok = (w: bigint) => w > 0n && w <= YEAR;
+  return ok(state.slack) && ok(state.collectWindow) ? null : "This contract's time windows are broken, so rewards on it could get stuck.";
+}
+
 /** Join by address, reusing this browser's private state for it when there is one (as joinPrivateBounties does). */
 export async function joinWork(providers: WorkProviders, address: ContractAddress): Promise<WorkContract> {
-  await assertImmutable(providers, address);
+  const settingsError = workSettingsError(ledger(await assertSafeBoard(providers, CompiledWorkContract, address)));
+  if (settingsError !== null) throw new Error(settingsError);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   const found = await findDeployedContract(providers, {
     compiledContract: CompiledWorkContract,

@@ -17,7 +17,7 @@ import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import * as Signed from "../../../contract/managed/bounty_signed_record/contract/index.js";
-import { assertImmutable, deployImmutable } from "../../../contract/deploy.js";
+import { assertSafeBoard, deployImmutable } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { signRecord } from "../../../contract/signing.js";
 import { NO_ANSWER, NO_SIGNATURE, randomScalar, witnesses, type SchnorrSignature } from "../../../contract/witnesses.js";
@@ -76,7 +76,7 @@ export async function deployTemplate(t: Template, providers: TemplateProviders, 
 
 /** Join by address, reusing this browser's private state for it when there is one. */
 export async function joinTemplate(t: Template, providers: TemplateProviders, address: ContractAddress): Promise<TemplateContract> {
-  await assertImmutable(providers, address);
+  await assertSafeBoard(providers, TEMPLATES[t].compiled, address);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   const found = await findDeployedContract(providers as never, {
     compiledContract: TEMPLATES[t].compiled as never,

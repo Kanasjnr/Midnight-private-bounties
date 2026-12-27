@@ -45,7 +45,7 @@ import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import { Contract as TestTokenContractClass } from "../../../contract/managed/test_token/contract/index.js";
 import { Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";
-import { assertImmutable, deployImmutable } from "../../../contract/deploy.js";
+import { assertSafeBoard, deployImmutable } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER } from "../../../contract/witnesses.js";
 import {
@@ -179,7 +179,7 @@ export async function joinPrivateBounties(
   providers: PrivateBountiesProviders,
   address: ContractAddress,
 ): Promise<PrivateBountiesContract> {
-  await assertImmutable(providers, address);
+  await assertSafeBoard(providers, CompiledPrivateBountiesContract, address);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   if (stored !== null) {
     return findDeployedContract(providers, {
