@@ -44,10 +44,10 @@ import { createShieldedCoinInfo } from "@midnightntwrk/midnight-js-protocol/v9";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import { Contract as TestTokenContractClass } from "../../../contract/managed/test_token/contract/index.js";
-import { Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";
-import { assertSafeBoard, deployImmutable } from "../../../contract/deploy.js";
+import { Contract as PrivateBounties, Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";
+import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
-import { NO_ANSWER } from "../../../contract/witnesses.js";
+import { NO_ANSWER, witnesses } from "../../../contract/witnesses.js";
 import {
   CompiledPrivateBountiesContract,
   createInitialPrivateState,
@@ -147,6 +147,25 @@ export function newPrivateState(): PrivateBountiesPrivateState {
  */
 export const MIN_REWARD = 10n;
 export const MIN_WINDOW = 30n * 60n;
+/**
+ * How long an answer must have been committed to before it can be submitted.
+ * It has to be longer than a submission normally takes to land, or a poster who
+ * reads the answer in the pending transaction could still get in first.
+ */
+export const COMMIT_DELAY = 120n;
+
+const TEMPLATE: Template<Ledger> = {
+  contract: new PrivateBounties(witnesses),
+  ledger,
+  args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+};
+
+/** Refuses a board whose commit delay is too short to protect a solver. */
+export function assertCommitDelay(state: { commitDelay: bigint }): void {
+  if (state.commitDelay < COMMIT_DELAY) {
+    throw new Error("This board's commit delay is too short: its posters could take your answer without paying.");
+  }
+}
 
 /** Deploy a bounty contract whose rewards are paid in the token of `colorBytes`. */
 export async function deployPrivateBounties(
@@ -157,7 +176,7 @@ export async function deployPrivateBounties(
     compiledContract: CompiledPrivateBountiesContract,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
-    args: [colorBytes, MIN_REWARD, MIN_WINDOW],
+    args: [colorBytes, MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
   });
   return {
     contract: deployed,
@@ -179,7 +198,7 @@ export async function joinPrivateBounties(
   providers: PrivateBountiesProviders,
   address: ContractAddress,
 ): Promise<PrivateBountiesContract> {
-  await assertSafeBoard(providers, CompiledPrivateBountiesContract, address);
+  assertCommitDelay(await assertSafeBoard(providers, CompiledPrivateBountiesContract, address, TEMPLATE));
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   if (stored !== null) {
     return findDeployedContract(providers, {
@@ -229,7 +248,7 @@ export async function postBounty(
   return contract.callTx.postBounty(...args);
 }
 
-/** Circuit `submit(id, stake)`. */
+/** Circuit `submit(id, stake, usableAt)`. The answer must have been committed to first (`commitTo`). */
 export async function submit(
   contract: PrivateBountiesContract,
   ...args: CircuitArgs<"submit">
@@ -280,10 +299,14 @@ export function postTime(nowMs: number = Date.now()): bigint {
  */
 export function postError(state: Ledger, reward: bigint, deadline: bigint, postedAt: bigint): string | null {
   if (deadline < postedAt + state.minWindow) return "Deadline is too soon";
+  if (deadline > postedAt + MAX_OPEN) return "Deadline is too far away";
   if (reward <= 0n) return "Reward has no value";
   if (reward < state.minReward) return "Reward is below the minimum";
   return null;
 }
+
+/** The contracts' cap on how far away a deadline may be: two years. */
+export const MAX_OPEN = 63_072_000n;
 
 /** What a poster fills in. `deadline` is in seconds since the Unix epoch (block time). */
 export interface NewBounty {
@@ -334,10 +357,62 @@ export async function postNewBounty(
   return { id, tx };
 }
 
+/** How long a commitment gets to be proved, approved and landed before its delay starts to count. */
+export const COMMIT_LANDING = 300n;
+/** The least time to leave for a submission, which took up to 2.5 minutes to land (Q6). */
+const SUBMIT_LANDING = 300n;
+/** Block time can run behind this browser's clock by about this much. */
+const CLOCK_LAG = 20n;
+
 /**
- * Solve a bounty: one transaction that checks the answer, stores it encrypted
- * to the poster, and pays the reward to this wallet. The solver's coin is
- * worth zero, so they need no reward tokens, only DUST for fees.
+ * A submission that lands after the deadline is rejected, but by then the poster
+ * has seen it and can read the answer without paying. So don't start one late.
+ */
+export function assertTimeToSubmit(deadline: bigint, at: bigint = clockSeconds()): void {
+  if (at + SUBMIT_LANDING > deadline) throw new Error("There isn't enough time left before the deadline to submit safely.");
+}
+
+const clockSeconds = () => BigInt(Math.floor(Date.now() / 1000));
+
+/**
+ * The solver's first step: commit to an answer, then wait until it can be
+ * submitted. Without it, a poster could read the answer in the solver's pending
+ * transaction, submit it first and keep the reward.
+ *
+ * It reuses a commitment that's already on the ledger, so a retry or a reload
+ * doesn't pay for another one. Returns the time to pass to `submit`.
+ */
+export async function commitTo(
+  state: { commitments: Iterable<{ digest: bigint; usableAt: bigint }>; commitDelay: bigint },
+  digest: bigint,
+  deadline: bigint,
+  commit: (digest: bigint, usableAt: bigint) => Promise<unknown>,
+  onWait?: (usableAt: bigint) => void,
+): Promise<bigint> {
+  let usableAt = clockSeconds() + state.commitDelay + COMMIT_LANDING;
+  let made = false;
+  for (const c of state.commitments) {
+    // Anyone can add a copy with a later time, so take the earliest.
+    if (c.digest === digest && c.usableAt <= usableAt) [usableAt, made] = [c.usableAt, true];
+  }
+  const ready = usableAt + CLOCK_LAG;
+  assertTimeToSubmit(deadline, ready > clockSeconds() ? ready : clockSeconds());
+  if (!made) await commit(digest, usableAt);
+  const wait = usableAt + CLOCK_LAG - clockSeconds();
+  if (wait > 0n) {
+    onWait?.(usableAt);
+    await new Promise((resolve) => setTimeout(resolve, Number(wait) * 1000));
+    // The device may have slept, or the commit been slow.
+    if (clockSeconds() > ready + 60n) assertTimeToSubmit(deadline);
+  }
+  return usableAt;
+}
+
+/**
+ * Solve a bounty, in two transactions: commit to the answer, wait out the
+ * board's delay, then submit. The second one checks the answer, stores it
+ * encrypted to the poster, and pays the reward to this wallet. The solver's
+ * coin is worth zero, so they need no reward tokens, only DUST for fees.
  */
 export async function submitAnswer(
   contract: PrivateBountiesContract,
@@ -346,15 +421,30 @@ export async function submitAnswer(
   id: Uint8Array,
   answerText: string,
   colorHex: string,
+  onWait?: (usableAt: bigint) => void,
 ) {
   const answer = encodeAnswer(answerText);
   const base = await readPrivateState(providers, address);
   if (!base) throw new Error("No private state for this contract: rejoin it first.");
-  await writePrivateState(providers, address, { ...base, answer });
+  const read = await providers.publicDataProvider.queryContractState(address);
+  if (read === null) throw new Error("The indexer has no state for this contract.");
+  const state = ledger(contractStateData(read));
+  const usableAt = await commitTo(
+    state,
+    pureCircuits.commitmentFor(id, base.sk, answer),
+    state.bounties.lookup(id).deadline,
+    (digest, at) => contract.callTx.commit(digest, at),
+    onWait,
+  );
+  // Read again: a backup may have been restored during the wait, and writing the
+  // old copy back would lose its keys.
+  const now = await readPrivateState(providers, address);
+  if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
+  await writePrivateState(providers, address, { ...now, answer });
   try {
-    return await submit(contract, id, freshCoin(colorHex, 0n));
+    return await submit(contract, id, freshCoin(colorHex, 0n), usableAt);
   } finally {
-    await writePrivateState(providers, address, { ...base, answer: NO_ANSWER });
+    await writePrivateState(providers, address, { ...now, answer: NO_ANSWER });
   }
 }
 

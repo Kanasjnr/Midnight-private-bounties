@@ -1,0 +1,34 @@
+// Commit, wait, then submit: how a solver keeps the poster from taking the
+// reward with the solver's own answer (third audit, H1).
+//
+// A pending submission is encrypted to the poster, so the poster can read it
+// before it lands and submit the same answer first. Each answer therefore has
+// to be committed to some time before it can be submitted. The poster learns
+// the answer from the submission, too late to commit to it and win.
+//
+// This file is a MODULE: `import "commitment" prefix Commitment_;`.
+
+module commitment {
+  import CompactStandardLibrary;
+
+  // The solver picks `usableAt`, and it is part of the entry. Copying somebody's
+  // pending commitment with another time only makes a different entry.
+  export struct Commitment {
+    digest: Field;
+    usableAt: Uint<64>;     // block time, seconds since the Unix epoch
+  }
+
+  // Binds an answer to one bounty and one solver. The solver's secret key keeps
+  // even a guessable answer hidden, and stops anyone else using the commitment.
+  export circuit digest(id: Bytes<32>, sk: Bytes<32>, m: Vector<4, Field>): Field {
+    return transientHash<Vector<7, Field>>(
+      ["pb:commitment" as Field, degradeToTransient(id), degradeToTransient(sk), m[0], m[1], m[2], m[3]]);
+  }
+
+  // Passes when `usableAt` is at least `delay` seconds away. Naming the later
+  // time, not the current one, leaves nothing to backdate.
+  export circuit assertAhead(usableAt: Uint<64>, delay: Uint<64>): [] {
+    assert(usableAt >= delay, "Commitment is usable too soon");
+    assert(blockTimeLte((usableAt - delay) as Uint<64>), "Commitment is usable too soon");
+  }
+}

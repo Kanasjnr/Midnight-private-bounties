@@ -24,7 +24,7 @@ The app's own code is under `~/…` (`src/`).
 | `#/post/work` | Post reviewed work: the reward, who works on it (applicants or first to claim), the delivery and review windows, the final deadline, an optional arbiter, then a review |
 | `#/b/<contract>/<id>` | One verified-answer bounty, of any template. Solvers check their answer (a phrase, two factors, or a signed-record file) in the browser, then prove and submit; posters decrypt what was sent here, or claim the refund |
 | `#/issue` | For issuers: make a signing key, sign records into files for their holders |
-| `#/w/<contract>/<id>` | One piece of reviewed work, by role. Anyone applies (an application code) or claims; the assigned contributor submits a link and collects; the poster reads applications, assigns, releases a claim, decrypts the link, approves or rejects, and takes back an unearned reward; the arbiter overturns a rejection; anyone reopens work whose window ran out |
+| `#/w/<contract>/<id>` | One piece of reviewed work, by role. Anyone applies (an application code) or claims; the assigned contributor submits a link and collects; the poster reads applications, assigns, gives notice on a claim, decrypts the link, approves or rejects, and takes back an unearned reward; the arbiter overturns a rejection; anyone reopens work whose window ran out |
 | `#/mine` | Posted by you, working on, and paid to you here, with what needs you first |
 
 A board is up to four contracts paying in the same token: the preimage,
@@ -103,7 +103,15 @@ and pass on retry).
   Messages are encrypted with a key only the poster and that applicant can
   compute, written to five relays and merged by event ID, and cached in the
   browser still encrypted. Reply and edit are messages too; only the author's
-  edits count. Pasting an application code still works when relays are down.
+  edits count, and each message proves its author. Assigning someone remembers
+  their contact key, so nobody else can pose as them. Pasting an application code still works when relays are down.
+- **Solving takes two approvals** for answer and factor bounties: commit, wait
+  about seven minutes, submit (`commitTo` in `../ui/src/midnight/private-bounties-api.ts`).
+  Otherwise the poster could read the answer on its way in and claim the reward.
+  See `docs/security-audit-3.md`.
+- **Boards are checked before joining** (`assertSafeBoard` in
+  `../contract/deploy.ts`): the exact circuits, no upgrade key, and the starting
+  state the constructor makes.
 - **Local proving by default** (spike Q10), as in `../ui`. Wallet proving is
   one click away in setup, with the warning shown wherever it applies.
 - **No effects.** Anything from outside React (the clock, the URL, browser

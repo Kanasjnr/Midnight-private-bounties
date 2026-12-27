@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
 import { combineLatest, defer, map } from "rxjs";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useDeployment, type Deployment } from "@/hooks/use-deployment";
@@ -61,6 +61,14 @@ interface DeployInput {
   tokenAddress: string;
 }
 
+/** The addresses in a board's code. */
+export interface BoardCode {
+  verified: string;
+  work: string | null;
+  factor: string | null;
+  signed: string | null;
+}
+
 export interface Session {
   deployment: Deployment<PrivateBountiesContract, DeployInput>;
   /** The network shown: the wallet's, or the one picked in setup before connecting. */
@@ -70,7 +78,7 @@ export interface Session {
   /** True when the board is only being read: no wallet, or not joined yet. */
   browsing: boolean;
   /** Show a board from its code: joins it when the wallet is ready, else just reads it. */
-  openBoard: (code: { verified: string; work: string | null; factor: string | null; signed: string | null }) => void;
+  openBoard: (code: BoardCode) => void;
   /** The joined board's public ledger, live from the indexer. */
   state: Ledger | null;
   stateError: Error | null;
@@ -171,6 +179,7 @@ const SessionContext = createContext<Session | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const tx = useTx();
+  const opening = useRef<BoardCode | null>(null);
   const raw = useDeployment<PrivateBountiesContract, DeployInput>({
     // Contract handles keep the providers they were made with, so instrument
     // them here: every later call on the handle reports its steps.
@@ -178,7 +187,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       tx.track("Starting a board", "Bounty contract", () =>
         deployPrivateBounties(instrument(providers, tx.report), tokenColor(tokenAddress).bytes),
       ),
-    join: (providers, address) => joinPrivateBounties(instrument(providers, tx.report), address),
+    // Remembered only once it has passed the join checks, and its other
+    // contracts switch with it: a refused board must not replace the current one.
+    join: async (providers, address) => {
+      const code = opening.current?.verified === address ? opening.current : null;
+      if (code) opening.current = null; // used once, whether or not the join works
+      const c = await joinPrivateBounties(instrument(providers, tx.report), address);
+      setSavedBoard(address);
+      if (code) setExtras(code);
+      return c;
+    },
   });
   const { requestedNetworkId } = useWallet();
   const network = raw.networkId ?? requestedNetworkId;
@@ -187,10 +205,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [savedBoard, setSavedBoard] = useLocalValue(`private-bounties-ui:contract-address:${network}`);
   const deployment: Deployment<PrivateBountiesContract, DeployInput> = {
     ...raw,
-    join: async (a) => {
-      await raw.join(a);
-      setSavedBoard(a.trim());
-    },
     forget: () => {
       raw.forget();
       setSavedBoard(null);
@@ -337,12 +351,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     },
   };
 
+  const setExtras = (code: BoardCode) => {
+    const slots = [
+      [workSlot, code.work],
+      [factorSlot, code.factor],
+      [signedSlot, code.signed],
+    ] as const;
+    for (const [slot, a] of slots) {
+      // Joining again reads the keys again, which a restored backup may have changed.
+      if (a !== null && slot.address === a) slot.retry();
+      else slot.setAddress(a);
+    }
+  };
   const openBoard: Session["openBoard"] = (code) => {
-    workSlot.setAddress(code.work);
-    factorSlot.setAddress(code.factor);
-    signedSlot.setAddress(code.signed);
-    if (providers) void deployment.join(code.verified);
-    else setSavedBoard(code.verified);
+    if (providers) {
+      opening.current = code;
+      void deployment.join(code.verified);
+      return;
+    }
+    setSavedBoard(code.verified);
+    setExtras(code);
   };
 
   const value: Session = {

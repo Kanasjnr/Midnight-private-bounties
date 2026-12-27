@@ -26,6 +26,7 @@ import { getConfig } from '../config.js';
 import { MidnightWalletProvider, resolveWallet, syncWallet, waitForNightThenDust } from '../wallet.js';
 import { buildProviders, ledgerState, type BountyProviders } from '../providers.js';
 import {
+  BountySignedRecordContract,
   CompiledBountySignedRecordContract,
   CompiledTestTokenContract,
   bountySignedRecordLedger,
@@ -36,6 +37,7 @@ import {
 } from '../../contract/index.js';
 import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 import {
+  bountyWitnesses,
   createBountyPrivateState,
   randomScalar,
   NO_ANSWER,
@@ -51,6 +53,8 @@ const config = getConfig();
 const NETWORK = process.env['MIDNIGHT_NETWORK'] ?? 'local';
 const REMOTE = NETWORK !== 'local';
 const LONG = 45 * 60_000;
+// Three wallets that have never synced take about 47 minutes on Preview.
+const SETUP = REMOTE ? 150 * 60_000 : LONG;
 const REWARD = 100n;
 const STAKE = 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
@@ -130,7 +134,11 @@ describe(`bounty_signed_record on ${config.networkId}`, () => {
       args: [color.bytes, MIN_REWARD, MIN_WINDOW],
     });
     address = bounty.deployTxData.public.contractAddress;
-    await assertSafeBoard(alice.prov, CompiledBountySignedRecordContract, address); // on chain, nobody can change it
+    await assertSafeBoard(alice.prov, CompiledBountySignedRecordContract, address, {
+      contract: new BountySignedRecordContract(bountyWitnesses),
+      ledger: bountySignedRecordLedger,
+      args: (s) => [s.rewardColor, s.minReward, s.minWindow],
+    }); // on chain, as deployed, and nobody can change it
 
     const keys = encryptionKeys(alice.wallet, bob.wallet);
     for (const [to, amount] of [[alice, REWARD], [bob, STAKE]] as const) {
@@ -145,7 +153,7 @@ describe(`bounty_signed_record on ${config.networkId}`, () => {
     }
     await waitForShieldedBalance(alice.wallet, color, REWARD, { logger });
     await waitForShieldedBalance(bob.wallet, color, STAKE, { logger });
-  }, LONG);
+  }, SETUP);
 
   afterAll(async () => {
     for (const p of [alice, bob]) if (p) await p.wallet.stop().catch(() => undefined);

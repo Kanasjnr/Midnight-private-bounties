@@ -11,7 +11,8 @@ import type { MidnightProvider, ProofProvider, WalletProvider } from "@midnightn
 import { errorMessage } from "@/lib/errors";
 
 export const PHASES = ["preparing", "proving", "wallet", "sending", "confirming"] as const;
-export type TxPhase = (typeof PHASES)[number];
+/** "waiting" comes between the two transactions of a solve, while the commitment ages. */
+export type TxPhase = (typeof PHASES)[number] | "waiting";
 
 export interface TxEntry {
   id: number;

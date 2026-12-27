@@ -51,15 +51,22 @@ async function setup(n: bigint = N) {
     contract: new Contract(bountyWitnesses),
     ledger,
     privateState: createBountyPrivateState(posterSk),
-    args: [color, MIN_REWARD, MIN_WINDOW],
+    args: [color, MIN_REWARD, MIN_WINDOW, 60n],
     coinPublicKey: POSTER_PK,
   });
   const salt = rand32();
   const id = pureCircuits.bountyIdFor(salt, posterSk);
   await sim.call('postBounty', salt, freshCoin(REWARD), pureCircuits.posterPublicKey(posterKey), n, nowSec() + 3600n, TITLE, DETAILS, nowSec());
-  const submitAs = (answer: bigint[]) => {
+  const submitAs = async (answer: bigint[], commitTo = answer) => {
     sim.as(SOLVER_PK).privateState = createBountyPrivateState(solverSk, answer);
-    return sim.call('submit', id, freshCoin(STAKE));
+    const usableAt = nowSec() + 65n;
+    await sim.call('commit', pureCircuits.commitmentFor(id, solverSk, commitTo), usableAt);
+    sim.time = usableAt;
+    try {
+      return await sim.call('submit', id, freshCoin(STAKE), usableAt);
+    } finally {
+      sim.time = undefined;
+    }
   };
   return { sim, id, posterSk, solverSk, posterKey, submitAs };
 }
@@ -84,6 +91,11 @@ describe('bounty_factor (in memory)', () => {
       p: fieldBytes(P),
       q: fieldBytes(Q),
     });
+  });
+
+  it('rejects true factors that were not the ones committed to (third audit, H1)', async () => {
+    const f = await setup();
+    await expectRejects(() => f.submitAs([P, Q, 0n, 0n], [Q, P, 0n, 0n]), 'Commit to this answer first');
   });
 
   it('rejects the trivial factorisation 1 × N, either way round', async () => {

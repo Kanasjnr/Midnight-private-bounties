@@ -17,12 +17,21 @@ const COLOR = tokenColor(sampleContractAddress());
 const nowSec = () => BigInt(Math.floor(Date.now() / 1000));
 
 describe("activity feed", () => {
+  it("reports notice on a claim, which leaves the status alone", () => {
+    const step = (circuit: string, at: number, notice: bigint | null): Step => ({
+      kind: "work", address: ADDRESS, circuit, at, hash: `h${at}`, bounties: new Map([["ab", { title: "Guide", reward: 5n, status: 1, notice }]]),
+    });
+    const events = eventsFrom([step("release", 2, 900n), step("claim", 1, null)]);
+    expect(events.map((e) => wording(e, "worker"))).toEqual(["Your claim was cut short: deliver soon"]);
+  });
+
   it("names the bounty each action touched", async () => {
     const poster = newPrivateState();
     const c = new Factor.Contract(witnesses);
-    let data = (await c.initialState(createConstructorContext(poster, "b0".repeat(32)), COLOR.bytes, 1n, 0n)).currentContractState.data;
+    let data = (await c.initialState(createConstructorContext(poster, "b0".repeat(32)), COLOR.bytes, 1n, 0n, 60n)).currentContractState.data;
     const ctx = (circuitId: string, pk: string, privateState: typeof poster) =>
-      createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: data, privateState });
+      createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: data, privateState, time: Number(time) });
+    let time = nowSec();
     const step = (circuit: string, at: number): Step => ({ kind: "factor", address: ADDRESS, circuit, at, hash: `h${at}`, bounties: snapshot("factor", ADDRESS, data) });
     const steps: Step[] = [step("deploy", 1)];
 
@@ -39,7 +48,11 @@ describe("activity feed", () => {
     steps.unshift(step("postBounty", 2));
 
     const solver = { ...newPrivateState(), answer: factorAnswer("2147483647", "2147483629") };
-    data = (await c.impureCircuits.submit(ctx("submit", "a0".repeat(32), solver), id, freshCoin(COLOR.hex, 0n))).context.callContext.currentQueryContext.state as typeof data;
+    const usableAt = nowSec() + 65n;
+    const digest = Factor.pureCircuits.commitmentFor(id, solver.sk, solver.answer);
+    data = (await c.impureCircuits.commit(ctx("commit", "a0".repeat(32), solver), digest, usableAt)).context.callContext.currentQueryContext.state as typeof data;
+    time = usableAt;
+    data = (await c.impureCircuits.submit(ctx("submit", "a0".repeat(32), solver), id, freshCoin(COLOR.hex, 0n), usableAt)).context.callContext.currentQueryContext.state as typeof data;
     steps.unshift(step("submit", 3));
 
     const events = eventsFrom(steps);

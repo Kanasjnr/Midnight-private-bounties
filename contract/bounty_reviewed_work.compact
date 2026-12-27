@@ -67,6 +67,8 @@ export sealed ledger collectWindow: Uint<64>;
 export ledger works: Map<Bytes<32>, Work>;
 export ledger listings: Map<Bytes<32>, Listing>;
 export ledger escrows: Map<Bytes<32>, QualifiedShieldedCoinInfo>;
+// When a claim the poster gave notice on ends. Only read while work is ASSIGNED.
+export ledger notices: Map<Bytes<32>, Uint<64>>;
 export ledger submissions: Map<Bytes<32>, Delivery>;
 
 witness localSecretKey(): Bytes<32>;
@@ -83,7 +85,7 @@ constructor(color: Bytes<32>, minimumReward: Uint<128>, minimumWindow: Uint<64>,
   // mean silence never pays. The cap keeps `until + collectWindow` from
   // overflowing, which would lock the reward for good.
   assert(disclose(slackSecs) > 0 && disclose(collectSecs) > 0, "Windows must be positive");
-  assertWindowLength(disclose(slackSecs));
+  assert(disclose(slackSecs) <= 86400, "Slack is over a day");
   assertWindowLength(disclose(collectSecs));
   slack = disclose(slackSecs);
   collectWindow = disclose(collectSecs);
@@ -162,8 +164,11 @@ export circuit postWork(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: Jub
   Deadline_assertRecent(disclose(postedAt));
   Deadline_assertWindow(disclose(postedAt), t.deadline, minWindow);
   Ecdh_assertValidPublicKey(disclose(posterPk));
-  assert(t.deliveryWindow > 0 && t.reviewWindow > 0, "Windows must be positive");
-  assert(!t.hasArbiter || t.appealWindow > 0, "An arbiter needs an appeal window");
+  // Whoever sets a window end can cut up to `slack` from it, so every window is
+  // at least twice that: half of it always survives (third audit, M1).
+  const shortest = (slack + slack) as Uint<64>;
+  assert(t.deliveryWindow >= shortest && t.reviewWindow >= shortest, "Window is too short");
+  assert(!t.hasArbiter || t.appealWindow >= shortest, "Appeal window is too short");
   assertWindowLength(t.deliveryWindow);
   assertWindowLength(t.reviewWindow);
   assertWindowLength(t.appealWindow);
@@ -195,6 +200,8 @@ export circuit claim(id: Bytes<32>, deliverBy: Uint<64>): [] {
   assert(w.status == Status.OPEN, "Not open");
   assert(end <= w.terms.deadline, "Past the final deadline");
   assertWindowEnd(end, w.terms.deliveryWindow);
+  // Notice given to an earlier claim says nothing about this one.
+  notices.remove(workId);
   setState(workId, w, Status.ASSIGNED, me(pad(32, "bounty:contributor"), workId), end);
 }
 
@@ -211,17 +218,27 @@ export circuit assign(id: Bytes<32>, contributor: Bytes<32>, deliverBy: Uint<64>
   setState(workId, w, Status.ASSIGNED, disclose(contributor), end);
 }
 
-// First-to-claim mode: the poster reopens a claim before anything is
-// submitted, so nobody can keep the work blocked by claiming it again and
-// again (the squatting decision, ARCHITECTURE.md section 5). Applicant mode
-// doesn't need it: the poster chose who works on it.
-export circuit release(id: Bytes<32>): [] {
+// First-to-claim mode: the poster cuts a claim short, so nobody can keep the
+// work blocked by claiming it again and again (the squatting decision,
+// ARCHITECTURE.md section 5). It is notice, not an instant release: the
+// contributor keeps at least `slack` to deliver, after which anyone can reopen,
+// and until someone does they can still submit. Otherwise the poster could read a pending submission and release the claim
+// before it lands, keeping the work with no review and no appeal (third audit,
+// M2). The notice has its own entry for the same reason: a pending `submit` was
+// proved against the work's record, and changing that record would reject it.
+// Applicant mode doesn't need it: the poster chose who works on it.
+export circuit release(id: Bytes<32>, deliverBy: Uint<64>): [] {
   const workId = disclose(id);
+  const end = disclose(deliverBy);
   const w = load(workId);
   assert(w.terms.firstToClaim, "Only first-to-claim work can be released");
   assert(w.poster == me(pad(32, "bounty:poster"), workId), "Only the poster can release");
   assert(w.status == Status.ASSIGNED, "Nothing to release");
-  setState(workId, w, Status.OPEN, default<Bytes<32>>, 0);
+  assert(!notices.member(workId), "Notice was already given");
+  assert(end < w.until, "Already ends by then");
+  assert(end >= slack, "Notice is too short");
+  assert(blockTimeLte((end - slack) as Uint<64>), "Notice is too short");
+  notices.insert(workId, end);
 }
 
 export circuit submit(id: Bytes<32>, reviewBy: Uint<64>): [] {
@@ -247,6 +264,8 @@ export circuit approve(id: Bytes<32>): [] {
   const w = load(workId);
   assert(w.poster == me(pad(32, "bounty:poster"), workId), "Only the poster can approve");
   assert(w.status == Status.SUBMITTED, "Nothing to approve");
+  // Later it isn't needed, and would only disturb a pending collect.
+  Deadline_assertOpen(w.until);
   setState(workId, w, Status.APPROVED, w.contributor, w.until);
 }
 
@@ -276,12 +295,16 @@ export circuit overturn(id: Bytes<32>): [] {
   setState(workId, w, Status.APPROVED, w.contributor, w.until);
 }
 
-// Anyone can reopen work whose delivery window or appeal window has run out.
+// Anyone can reopen work whose delivery window, notice or appeal window has run out.
 export circuit reopen(id: Bytes<32>): [] {
   const workId = disclose(id);
   const w = load(workId);
   assert(w.status == Status.ASSIGNED || w.status == Status.REJECTED, "Nothing to reopen");
-  Deadline_assertExpired(w.until);
+  if (w.status == Status.ASSIGNED && notices.member(workId)) {
+    Deadline_assertExpired(notices.lookup(workId));
+  } else {
+    Deadline_assertExpired(w.until);
+  }
   setState(workId, w, Status.OPEN, default<Bytes<32>>, 0);
 }
 

@@ -5,13 +5,14 @@
 
 // Bidi embeddings, overrides and isolates, and the directional marks.
 const BIDI = /[‪-‮⁦-⁩‎‏؜]/g;
-// Zero-width spaces and joiners, the word joiner, and the byte-order mark.
-const ZERO_WIDTH = /[​-‍⁠﻿]/g;
+// Everything Unicode says to draw as nothing: zero-width characters, fillers,
+// soft hyphens, variation selectors and tags (third audit).
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu;
 // C0 and C1 controls, except tab and newline.
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
 function strip(text: string): string {
-  return text.replace(BIDI, "").replace(ZERO_WIDTH, "").replace(CONTROL, "");
+  return text.replace(BIDI, "").replace(INVISIBLE, "").replace(CONTROL, "");
 }
 
 /** A title for display: one line, no hidden characters, spaces collapsed. */
@@ -30,5 +31,7 @@ export function cleanDetails(text: string): string {
 
 /** Whether `text` had characters stripped, so the page can say so. */
 export function hadHiddenCharacters(text: string): boolean {
-  return strip(text) !== text;
+  // An emoji often carries a variation selector, which misleads nobody.
+  const plain = text.replace(/\uFE0F/g, "");
+  return strip(plain) !== plain;
 }
