@@ -49,6 +49,7 @@ import {
 } from '../../contract/index.js';
 import { createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 import { posterKeyFor } from '../../contract/keys.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
 
@@ -176,13 +177,14 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     const token = await (deployContract as any)(tokenProv, { compiledContract: CompiledTestTokenContract });
     tokenAddress = token.deployTxData.public.contractAddress;
     color = tokenColor('bounty:test-token', tokenAddress);
-    const bounty = await (deployContract as any)(alice.prov, {
+    const bounty = await deployImmutable(alice.prov, {
       compiledContract: CompiledBountyPreimageContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
       args: [color.bytes, MIN_REWARD, MIN_WINDOW],
     });
     address = bounty.deployTxData.public.contractAddress;
+    await assertSafeBoard(alice.prov, CompiledBountyPreimageContract, address); // on chain, nobody can change it
     logger.info(`token ${tokenAddress}, bounty contract ${address}`);
 
     const keys = encryptionKeys(alice.wallet, bob.wallet, charlie.wallet);
@@ -209,7 +211,7 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     // Long enough to cover D1 to D3, which run while this deadline passes.
     d4Deadline = nowSec() + 300;
     ({ id: D4 } = await post(D4salt, randomAnswer(), d4Deadline, 'D4 postBounty'));
-    await expect(call(alice, 'D4 early refund', 'refund', [D4])).rejects.toThrow(/Deadline has not passed/);
+    await expect(call(alice, 'D4 early refund', 'refund', [D4, freshCoin(color, 0n)])).rejects.toThrow(/Deadline has not passed/);
   }, LONG);
 
   it('D1: one-transaction submit pays the solver; the poster decrypts; nothing secret is public', async () => {
@@ -283,10 +285,10 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
   it('D4: after the deadline a non-poster refund is rejected and the poster is refunded', async () => {
     const wait = (d4Deadline + 10 - nowSec()) * 1000;
     if (wait > 0) await sleep(wait);
-    await expect(call(bob, 'D4 refund by non-poster', 'refund', [D4])).rejects.toThrow(/Only the poster can refund/);
+    await expect(call(bob, 'D4 refund by non-poster', 'refund', [D4, freshCoin(color, 0n)])).rejects.toThrow(/Only the poster can refund/);
 
     const aliceBefore = await balance(alice);
-    await call(alice, 'D4 refund (poster)', 'refund', [D4]);
+    await call(alice, 'D4 refund (poster)', 'refund', [D4, freshCoin(color, 0n)]);
     const aliceAfter = await waitForShieldedBalance(alice.wallet, color, aliceBefore + REWARD, { logger });
     expect(aliceAfter - aliceBefore).toEqual(REWARD);
     expect((await query()).bounties.lookup(D4).status).toEqual(Status.REFUNDED);

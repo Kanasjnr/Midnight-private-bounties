@@ -55,6 +55,7 @@ import {
   type BountyReviewedWorkLedger,
   type Terms,
 } from '../../contract/index.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 import { createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 import { posterKeyFor } from '../../contract/keys.js';
 
@@ -222,13 +223,14 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     const token = await (deployContract as any)(tokenProv, { compiledContract: CompiledTestTokenContract });
     tokenAddress = token.deployTxData.public.contractAddress;
     color = tokenColor('bounty:test-token', tokenAddress);
-    const work = await (deployContract as any)(alice.prov, {
+    const work = await deployImmutable(alice.prov, {
       compiledContract: CompiledBountyReviewedWorkContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
       args: [color.bytes, MIN_REWARD, MIN_WINDOW, SLACK, COLLECT],
     });
     address = work.deployTxData.public.contractAddress;
+    await assertSafeBoard(alice.prov, CompiledBountyReviewedWorkContract, address); // on chain, nobody can change it
     logger.info(`token ${tokenAddress}, reviewed-work contract ${address}`);
 
     // Alice funds the rewards. Bob brings a small coin of his own to collect
@@ -333,9 +335,9 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     await expect(call(bob, 'W5 late collect', 'collect', [W5, freshCoin(color, 0n)])).rejects.toThrow(
       /Past the collect-by time/,
     );
-    await expect(call(bob, 'W5 refund by contributor', 'refund', [W5])).rejects.toThrow(/Only the poster can refund/);
+    await expect(call(bob, 'W5 refund by contributor', 'refund', [W5, freshCoin(color, 0n)])).rejects.toThrow(/Only the poster can refund/);
     const aliceBefore = await balance(alice);
-    await call(alice, 'W5 refund (poster)', 'refund', [W5]);
+    await call(alice, 'W5 refund (poster)', 'refund', [W5, freshCoin(color, 0n)]);
     expect((await waitForShieldedBalance(alice.wallet, color, aliceBefore + REWARD, { logger })) - aliceBefore).toEqual(REWARD);
     expect((await query()).works.lookup(W5).status).toEqual(Status.REFUNDED);
   }, LONG);

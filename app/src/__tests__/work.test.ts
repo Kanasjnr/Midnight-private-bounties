@@ -33,6 +33,7 @@ import {
   type WorkAction,
   type WorkLedger,
   type WorkView,
+  workSettingsError,
 } from "~/midnight/work-api";
 import { workItem } from "~/lib/items";
 import { contactKey, openChannel, publicKeyOf } from "~/midnight/chat";
@@ -149,7 +150,7 @@ function runAction(action: WorkAction, v: WorkView, extra: { pseudonym?: Uint8Ar
       case "collect":
         return c.collect(ctx, v.id, freshCoin(COLOR.hex, 0n));
       case "refund":
-        return c.refund(ctx, v.id);
+        return c.refund(ctx, v.id, freshCoin(COLOR.hex, 0n));
     }
   };
 }
@@ -280,5 +281,16 @@ describe("reviewed work, against the compiled contract", { timeout: 120_000 }, (
     expect(workActionError("collect", f.board.ledger, view(f, id, f.contributor), nowSec())).toEqual("Past the collect-by time");
     expect(workActionError("refund", f.board.ledger, view(f, id, f.poster), nowSec())).toBeNull();
     expect(workItem(view(f, id, f.poster), f.board.ledger, ADDRESS, nowSec()).needs).toEqual("refund");
+  });
+
+  it("refuses deployed windows the constructor would have refused", async () => {
+    const f = await setup();
+    expect(workSettingsError(f.board.ledger)).toBeNull();
+    const YEAR = 31_536_000n;
+    expect(workSettingsError({ slack: YEAR, collectWindow: YEAR })).toBeNull();
+    for (const bad of [0n, YEAR + 1n, 2n ** 64n - 1n]) {
+      expect(workSettingsError({ slack: bad, collectWindow: 60n })).toMatch(/could get stuck/);
+      expect(workSettingsError({ slack: 60n, collectWindow: bad })).toMatch(/could get stuck/);
+    }
   });
 });

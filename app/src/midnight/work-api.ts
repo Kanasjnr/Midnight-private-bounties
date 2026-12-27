@@ -5,7 +5,6 @@
 // (contract/keys.ts), and the submission written to private state just
 // before `submit` and cleared right after.
 import {
-  deployContract,
   findDeployedContract,
   type FoundContract,
 } from "@midnightntwrk/midnight-js-contracts";
@@ -28,6 +27,7 @@ import {
   type Terms,
   type Work,
 } from "../../../contract/managed/bounty_reviewed_work/contract/index.js";
+import { assertSafeBoard, deployImmutable } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, randomScalar, witnesses } from "../../../contract/witnesses.js";
 import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/contract";
@@ -73,7 +73,7 @@ export async function deployWork(
   providers: WorkProviders,
   colorBytes: Uint8Array,
 ): Promise<{ contract: WorkContract; address: ContractAddress }> {
-  const deployed = await deployContract(providers, {
+  const deployed = await deployImmutable(providers, {
     compiledContract: CompiledWorkContract,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
@@ -82,8 +82,21 @@ export async function deployWork(
   return { contract: deployed as unknown as WorkContract, address: deployed.deployTxData.public.contractAddress };
 }
 
+const YEAR = 31_536_000n;
+
+/**
+ * The constructor's checks on its windows, repeated on the deployed values: a
+ * deploy carries the finished state, so a deployer can skip the constructor.
+ */
+export function workSettingsError(state: Pick<Ledger, "slack" | "collectWindow">): string | null {
+  const ok = (w: bigint) => w > 0n && w <= YEAR;
+  return ok(state.slack) && ok(state.collectWindow) ? null : "This contract's time windows are broken, so rewards on it could get stuck.";
+}
+
 /** Join by address, reusing this browser's private state for it when there is one (as joinPrivateBounties does). */
 export async function joinWork(providers: WorkProviders, address: ContractAddress): Promise<WorkContract> {
+  const settingsError = workSettingsError(ledger(await assertSafeBoard(providers, CompiledWorkContract, address)));
+  if (settingsError !== null) throw new Error(settingsError);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   const found = await findDeployedContract(providers, {
     compiledContract: CompiledWorkContract,
@@ -300,7 +313,7 @@ export const overturn = (c: WorkContract, v: WorkView) => c.callTx.overturn(v.id
 export const reopen = (c: WorkContract, v: WorkView) => c.callTx.reopen(v.id);
 /** The contributor's coin is worth zero: they need no reward tokens, only DUST. */
 export const collect = (c: WorkContract, v: WorkView, colorHex: string) => c.callTx.collect(v.id, freshCoin(colorHex, 0n));
-export const refundWork = (c: WorkContract, v: WorkView) => c.callTx.refund(v.id);
+export const refundWork = (c: WorkContract, v: WorkView, colorHex: string) => c.callTx.refund(v.id, freshCoin(colorHex, 0n));
 
 /** Submit a link (up to 124 bytes), encrypted to the poster. The review window starts now. */
 export async function submitWork(contract: WorkContract, providers: WorkProviders, address: ContractAddress, v: WorkView, link: string, now: bigint) {

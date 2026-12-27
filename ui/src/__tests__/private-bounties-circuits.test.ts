@@ -139,7 +139,7 @@ async function expectMirrors(
   const predicted = actionError(action, board.ledger, row(board, id, ps), nowSec(), answerText);
   const solverPs = answerText === undefined ? ps : { ...ps, answer: encodeAnswer(answerText) };
   const actual = await board.errorOf(action, pk, solverPs, (ctx) =>
-    action === "submit" ? c.submit(ctx, id, freshCoin(COLOR.hex, 0n)) : c.refund(ctx, id),
+    action === "submit" ? c.submit(ctx, id, freshCoin(COLOR.hex, 0n)) : c.refund(ctx, id, freshCoin(COLOR.hex, 0n)),
   );
   if (predicted === null) expect(actual).toBeNull();
   else expect(actual).toContain(predicted);
@@ -212,7 +212,7 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
     await expectMirrors(board, "submit", SOLVER_PK, solver, id, ANSWER);
     await expectMirrors(board, "refund", SOLVER_PK, solver, id);
     await expectMirrors(board, "refund", POSTER_PK, poster, id);
-    const res = await board.call("refund", POSTER_PK, poster, (ctx) => c.refund(ctx, id));
+    const res = await board.call("refund", POSTER_PK, poster, (ctx) => c.refund(ctx, id, freshCoin(COLOR.hex, 0n)));
     expect(paid(res, POSTER_PK, REWARD)).toHaveLength(1);
     expect(row(board, id, poster)).toMatchObject({ status: Status.REFUNDED, reward: REWARD });
     await expectMirrors(board, "refund", POSTER_PK, poster, id);
@@ -327,6 +327,6 @@ describe("private-bounties circuit wrappers (types)", () => {
     expectTypeOf<Awaited<ReturnType<typeof refund>>>().toEqualTypeOf<
       FinalizedCallTxData<Contract, "refund">
     >();
-    expectTypeOf<Parameters<typeof refund>["length"]>().toEqualTypeOf<2>();
+    expectTypeOf<Parameters<typeof refund>["length"]>().toEqualTypeOf<3>();
   });
 });

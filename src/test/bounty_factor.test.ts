@@ -33,6 +33,7 @@ import {
   testTokenZkConfigPath,
   Status,
 } from '../../contract/index.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 import { createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
@@ -106,13 +107,14 @@ describe(`bounty_factor on ${config.networkId}`, () => {
     const token = await (deployContract as any)(tokenProv, { compiledContract: CompiledTestTokenContract });
     const tokenAddress: ContractAddress = token.deployTxData.public.contractAddress;
     color = tokenColor('bounty:test-token', tokenAddress);
-    const bounty = await (deployContract as any)(alice.prov, {
+    const bounty = await deployImmutable(alice.prov, {
       compiledContract: CompiledBountyFactorContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
       args: [color.bytes, MIN_REWARD, MIN_WINDOW],
     });
     address = bounty.deployTxData.public.contractAddress;
+    await assertSafeBoard(alice.prov, CompiledBountyFactorContract, address); // on chain, nobody can change it
 
     const keys = encryptionKeys(alice.wallet, bob.wallet);
     for (const [to, amount] of [[alice, REWARD], [bob, STAKE]] as const) {
