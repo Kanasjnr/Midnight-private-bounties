@@ -18,7 +18,8 @@ The app's own code is under `~/…` (`src/`).
 | Route | Screen |
 |---|---|
 | `#/` | The board: totals, open and closed bounties, search and sort, what needs you, proving status |
-| `#/setup` | The five-step checklist: wallet, private store, proof server, DUST, board (join by address, or deploy a token and a bounty contract, then mint test tokens) |
+| `#/setup` | One screen at a time, and only the ones this browser needs: wallet, passphrase, then the proof server or DUST if either is missing, then a board (from an invite, or a new one). It leads back to the bounty that sent you there |
+| `#/settings` | Board settings: the invite link, test tokens, the board's other bounty types, where proofs are made, the backup, and changing boards |
 | `#/post` | Choose the kind: reviewed work or a verified answer |
 | `#/post/answer` | Post a verified answer: pick the template (preimage, factor or signed record), fill in its checker (the answer, N, or the issuer, record type, field and threshold), then review |
 | `#/post/work` | Post reviewed work: the reward, who works on it (applicants or first to claim), the delivery and review windows, the final deadline, an optional arbiter, then a review |
@@ -30,8 +31,11 @@ The app's own code is under `~/…` (`src/`).
 A board is up to four contracts paying in the same token: the preimage,
 reviewed-work, factor and signed-record templates. Its code is their
 addresses joined by dots in that order, with empty places for ones it doesn't
-have (a single address, or two, still works). Setup joins them all from the
-code, or deploys the missing ones next to the first. Each contract after the
+have (a single address, or two, still works). An invite link carries the code,
+and joining it joins them all. "Create board" makes a test token, the first two
+contracts and 1,000 TEST, saving each part as it lands
+(`src/lib/create-board.ts`), so a failure only repeats what's missing. Board
+settings adds the other two. Each contract after the
 first lives in a slot (`src/hooks/use-contract-slot.ts`): its providers, join
 and live state, built from stores.
 
@@ -113,7 +117,12 @@ and pass on retry).
   `../contract/deploy.ts`): the exact circuits, no upgrade key, and the starting
   state the constructor makes.
 - **Local proving by default** (spike Q10), as in `../ui`. Wallet proving is
-  one click away in setup, with the warning shown wherever it applies.
+  one click away in setup and board settings, with the warning shown wherever it applies.
+- **A forgotten passphrase can't be recovered**, only started over from
+  (`src/midnight/key-store.ts`): it deletes that wallet account's keys from this
+  browser and leaves other accounts' alone. midnight-js has no way to do this
+  without the old passphrase, so it clears the store's own database layout;
+  `src/__tests__/key-store.test.ts` fails if a release changes that.
 - **No effects.** Anything from outside React (the clock, the URL, browser
   storage, the ledger stream, balance polls, the proof server check) is a small
   store read with `useSyncExternalStore` (`src/lib/store.ts`), so only the

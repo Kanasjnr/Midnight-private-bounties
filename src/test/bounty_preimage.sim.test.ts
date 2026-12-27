@@ -325,6 +325,38 @@ describe('bounty_preimage (in memory)', () => {
       expect(f.paid(SOLVER_PK, REWARD)).toHaveLength(1);
     });
 
+    it("two solvers' commits don't get in each other's way (the Preview race, 2026-12-27)", async () => {
+      const f = await setup();
+      const { id } = await f.post();
+      const otherSk = rand32();
+      const now = nowSec();
+      // Both are proved against the same state, with the same time as in that race.
+      const before = f.sim.snapshot();
+      await f.commit(id, f.answer, otherSk, now);
+      const pending = f.sim.lastTranscript();
+      f.sim.restore(before);
+      await f.commit(id, f.answer, f.solverSk, now);
+      f.sim.replay(pending);
+      expect(f.sim.ledger().commitments.size()).toEqual(2n);
+    });
+
+    it("on a new board, one commit landing puts another over its cost limit until it's priced again (retry.ts)", async () => {
+      const f = await setup();
+      const { id } = await f.post();
+      const now = nowSec();
+      // One commit is there already, as in that race. It's one of the sizes where the next costs more.
+      await f.commit(id, f.answer, rand32(), now);
+      const before = f.sim.snapshot();
+      await f.commit(id, f.answer, rand32(), now);
+      const pending = f.sim.lastTranscript();
+      f.sim.restore(before);
+      const check = f.sim.priced(pending);
+      check(before);
+      await f.commit(id, f.answer, f.solverSk, now);
+      expect(() => check(f.sim.snapshot())).toThrow(/ran out of gas budget/);
+      f.sim.priced(pending)(f.sim.snapshot());
+    });
+
     it('needs the full delay, whatever time is claimed', async () => {
       const f = await setup();
       const { id } = await f.post();

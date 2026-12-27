@@ -7,16 +7,15 @@ import { NETWORK_IDS } from "@/providers/wallet-context";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { duplicates } from "~/lib/board";
 import { filterItems, itemTotals, type Kind, type Need } from "~/lib/items";
-import { amount, short } from "~/lib/format";
+import { amount, short, networkName } from "~/lib/format";
 import { href, type Route } from "~/router";
 import { useSession } from "~/session";
 import { useProofServer } from "~/hooks/use-proof-server";
 import { BountyTable } from "~/components/bounty-table";
-import { networkName } from "~/components/top-bar";
 import { Amount, Button, CopyButton, cx, Dot, LinkButton, Panel } from "~/components/ui";
 import { useCanAct } from "~/components/wallet-gate";
 import { canBrowse } from "~/midnight/read-only";
-import { parseBoardCode } from "~/pages/setup";
+import { boardCode, inviteLink, parseBoardCode } from "~/lib/board-code";
 
 export function BoardPage() {
   const { status } = useWallet();
@@ -38,7 +37,7 @@ export function OpenBoardPage({ route }: { route: Extract<Route, { name: "open-b
   const elsewhere = route.network !== network;
   return (
     <div className="flex flex-col items-start gap-4 py-16">
-      <h1 className="m-0 text-3xl font-semibold tracking-tight">Open this board?</h1>
+      <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Open this board?</h1>
       <p className="m-0 max-w-[560px] text-muted">
         Board <span className="font-mono text-fg-2">{short(code.verified, 10, 8)}</span> on {networkName(route.network)}.
         {boardAddress && !elsewhere ? " It replaces the board you have open now." : ""}
@@ -71,9 +70,9 @@ const NEED_TEXT: Record<Need, [string, string]> = {
 function BrowsingNote() {
   const { status } = useWallet();
   const { locked } = useMidnightProviders();
-  const what = status !== "connected" ? "Connect a wallet" : locked ? "Unlock this browser's store" : "Join this board";
+  const what = status !== "connected" ? "Connect a wallet" : locked ? "Enter your passphrase" : "Join this board";
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-line bg-surface px-4 py-2.5 text-sm">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface px-4 py-2.5 text-sm">
       <Eye aria-hidden="true" className="size-4 text-faint" />
       <span className="text-muted">You're browsing read-only.</span>
       <a href={href({ name: "setup" })} className="font-medium text-link no-underline hover:text-link-hover">
@@ -109,13 +108,13 @@ function Board({ address }: { address: string }) {
     <div className="flex flex-col gap-8">
       <header className="flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
         <div className="flex max-w-[640px] flex-col gap-2">
-          <h1 className="m-0 text-3xl leading-tight font-semibold tracking-tight">Bounties</h1>
+          <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Bounties</h1>
           <p className="m-0 text-base text-muted">
             Work you can claim and deliver, and questions a proof can check. Every reward is held by the contract and paid out
             privately.
           </p>
         </div>
-        <dl aria-label="Board totals" className="m-0 grid grid-cols-3 rounded-[10px] border border-line">
+        <dl aria-label="Board totals" className="m-0 grid grid-cols-3 rounded-lg border border-line">
           <Stat label="In escrow" value={<Amount value={amount(t.inEscrow)} />} />
           <Stat label="Active" value={<span className="tabular font-medium">{t.active}</span>} border />
           <Stat label="Paid out" value={<Amount value={amount(t.paidOut)} />} border />
@@ -157,7 +156,7 @@ function Board({ address }: { address: string }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex h-9 flex-[1_1_260px] items-center gap-2 rounded-md border border-line-strong bg-page px-3 text-faint transition-[border-color,box-shadow] hover:border-line-hover focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15">
+            <label className="flex h-9 flex-[1_1_260px] items-center gap-2 rounded-full border border-line-strong bg-surface px-3.5 text-faint transition-[border-color,box-shadow] hover:border-line-hover focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15">
               <Search aria-hidden="true" className="size-4" />
               <span className="sr-only">Search bounties</span>
               <input
@@ -168,14 +167,14 @@ function Board({ address }: { address: string }) {
                 className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-fg outline-none"
               />
             </label>
-            <label className="flex h-9 items-center gap-2 rounded-md border border-line-strong px-2.5 text-sm text-muted transition-colors hover:border-line-hover">
+            <label className="flex h-9 items-center gap-2 rounded-full border border-line-strong px-3.5 text-sm text-muted transition-colors hover:border-line-hover">
               Status
               <select value={phase} onChange={(e) => setPhase(e.target.value as "active" | "done")} className="border-0 bg-transparent text-fg outline-none">
                 <option value="active">Active</option>
                 <option value="done">Done</option>
               </select>
             </label>
-            <label className="flex h-9 items-center gap-2 rounded-md border border-line-strong px-2.5 text-sm text-muted transition-colors hover:border-line-hover">
+            <label className="flex h-9 items-center gap-2 rounded-full border border-line-strong px-3.5 text-sm text-muted transition-colors hover:border-line-hover">
               Sort
               <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} className="border-0 bg-transparent text-fg outline-none">
                 <option value="newest">Newest</option>
@@ -262,7 +261,7 @@ function TwoKinds() {
 
 export function KindCard({ to, title, foot, children }: { to: Route; title: string; foot: string; children: ReactNode }) {
   return (
-    <a href={href(to)} className="group flex flex-col gap-2.5 rounded-[10px] border border-line bg-surface p-5.5 text-inherit no-underline transition-colors hover:border-line-hover hover:bg-raised">
+    <a href={href(to)} className="group flex flex-col gap-2.5 rounded-lg border border-line bg-surface p-5.5 text-inherit no-underline transition-colors hover:border-line-hover hover:bg-raised">
       <span className="text-[17px] font-semibold">{title}</span>
       <span className="text-muted">{children}</span>
       <span className="mt-auto border-t border-line-soft pt-3 text-[13px] text-faint">{foot}</span>
@@ -293,7 +292,7 @@ export function ProvingCard() {
   const local = proving.mode === "local";
   const server = useProofServer(local ? proving.proofServerUrl : null);
   return (
-    <section aria-labelledby="prover-title" className="flex flex-col gap-2 rounded-[10px] border border-line p-4">
+    <section aria-labelledby="prover-title" className="flex flex-col gap-2 rounded-lg border border-line p-4">
       <h2 id="prover-title" className="m-0 text-[15px] font-semibold">
         Proving
       </h2>
@@ -312,25 +311,20 @@ export function ProvingCard() {
           ? "Every post, solve and refund is proved on this machine, so your answers and keys never leave it."
           : "The wallet, and any service it proves with, sees your answers and keys."}
       </span>
-      <a href={href({ name: "setup" })} className="text-sm font-medium text-link no-underline hover:text-link-hover">
-        Setup
+      <a href={href({ name: "settings" })} className="text-sm font-medium text-link no-underline hover:text-link-hover">
+        Change this
       </a>
     </section>
   );
 }
 
-/** One string that joins all of a board's contracts (parseBoardCode in setup reads it back). */
-export function boardCode(verified: string, work: string | null, factor: string | null = null, signed: string | null = null): string {
-  return [verified, work ?? "", factor ?? "", signed ?? ""].join(".").replace(/\.+$/, "");
-}
-
 function BoardCard({ address }: { address: string }) {
   const { work, templates, network } = useSession();
   const code = boardCode(address, work.address, templates.factor.address, templates.signed.address);
-  const link = `${window.location.origin}${window.location.pathname}${href({ name: "open-board", network, code })}`;
+  const link = inviteLink(network, code);
   const arbiter = work.ps ? toHex(workCircuits.arbiterId(work.ps.sk)) : null;
   return (
-    <section aria-labelledby="board-title" className="flex flex-col gap-2 rounded-[10px] border border-line p-4">
+    <section aria-labelledby="board-title" className="flex flex-col gap-2 rounded-lg border border-line p-4">
       <h2 id="board-title" className="m-0 text-[15px] font-semibold">
         This board
       </h2>
@@ -348,8 +342,8 @@ function BoardCard({ address }: { address: string }) {
           <CopyButton text={arbiter} label="Copy your arbiter ID" />
         </span>
       )}
-      <a href={href({ name: "setup" })} className="text-sm font-medium text-link no-underline hover:text-link-hover">
-        Change board
+      <a href={href({ name: "settings" })} className="text-sm font-medium text-link no-underline hover:text-link-hover">
+        Board settings
       </a>
     </section>
   );
@@ -410,7 +404,7 @@ function Welcome() {
   const { status } = useWallet();
   const { locked } = useMidnightProviders();
   const { deployment } = useSession();
-  const next = status !== "connected" ? "Connect a wallet" : locked ? "Unlock this browser's store" : deployment.busy === "joining" ? null : "Join a board";
+  const next = status !== "connected" ? "Connect a wallet" : locked ? "Enter your passphrase" : deployment.busy === "joining" ? null : "Choose a board";
   return (
     <div className="flex flex-col gap-16">
       <header className="flex max-w-[680px] flex-col gap-5 pt-8 sm:pt-14">

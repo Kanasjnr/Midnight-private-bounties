@@ -19,7 +19,7 @@ a live network.** Regression tests cover the fixes unless noted below.
 | M2 | Medium | A poster can read delivered work, then release the claim before the delivery lands | Fixed |
 | M3 | Medium | A stranger can take over the poster's chat with the assigned contributor | Fixed |
 | M4 | Medium | A chat message can be replayed as if the other person wrote it | Fixed |
-| M5 | Medium | Chat relays can link a poster's bounties to each other and to an IP address | Documented, code fix to come |
+| M5 | Medium | Chat relays can link a poster's bounties to each other and to an IP address | Accepted for now: the app warns before posting |
 | L1 | Low | Copying a pending post's reward coin blocks that post | Documented |
 | L2 | Low | Deadlines have no upper limit, so a units mistake can lock a reward for good | Fixed |
 | L3 | Low | `approve` still works after the review window, where it can only disturb a pending `collect` | Fixed |
@@ -95,7 +95,13 @@ authenticates. Messages sent before this change no longer open.
 the inbox of every piece of work a browser posted, over one connection to each relay. Inbox tags can be
 computed from public state, so a relay can tell those bounties share a poster, and sees an IP address.
 Applicants show their IP address when they apply. `ARCHITECTURE.md` said relays couldn't learn this; it
-now says they can. A code fix is still to come.
+now says they can, and the app says so before you post reviewed work.
+
+Separate connections wouldn't fix it: a relay still sees one IP address follow each inbox. Nor would
+following every inbox on the board, on its own: a relay could apply to a bounty and see which address opens
+that chat. Moving chat into the public inboxes would hide who reads, but it would show everyone how much
+each bounty's parties talk, and let anyone flood a conversation. Hiding the address itself needs Tor or a
+VPN on the user's side.
 
 ## Low
 

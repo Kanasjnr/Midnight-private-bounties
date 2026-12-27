@@ -15,6 +15,11 @@ if (storage.get(PROVING_KEY) === null) {
   storage.set(PROVING_KEY, JSON.stringify({ mode: "local", proofServerUrl: DEFAULT_PROOF_SERVER_URL }));
 }
 
+// The same for the network: the template starts on the local devnet, but a
+// first visitor's wallet is on Preview.
+const NETWORK_KEY = "private-bounties-ui:network-id";
+if (storage.get(NETWORK_KEY) === null) storage.set(NETWORK_KEY, "preview");
+
 applySavedTheme();
 
 createRoot(document.getElementById("root")!).render(

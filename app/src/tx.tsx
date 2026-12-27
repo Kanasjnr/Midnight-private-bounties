@@ -11,8 +11,11 @@ import type { MidnightProvider, ProofProvider, WalletProvider } from "@midnightn
 import { errorMessage } from "@/lib/errors";
 
 export const PHASES = ["preparing", "proving", "wallet", "sending", "confirming"] as const;
-/** "waiting" comes between the two transactions of a solve, while the commitment ages. */
-export type TxPhase = (typeof PHASES)[number] | "waiting";
+/**
+ * "waiting" comes between the two transactions of a solve, while the commitment ages.
+ * "settling" is a wait for the wallet to finish with the transaction before this one.
+ */
+export type TxPhase = (typeof PHASES)[number] | "waiting" | "settling";
 
 export interface TxEntry {
   id: number;
@@ -61,6 +64,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
     async (label, subject, fn, opts) => {
       const id = nextId.current++;
       current.current = id;
+      providerFailure = null;
       // Newest first, and keep the tray short.
       setEntries((prev) => [
         { id, label, subject, phase: "preparing", state: "running", startedAt: Date.now() },
@@ -70,7 +74,8 @@ export function TxProvider({ children }: { children: ReactNode }) {
         const result = await fn();
         patch(id, { state: "done", endedAt: Date.now(), href: opts?.href?.(result) });
         return result;
-      } catch (err: unknown) {
+      } catch (raw: unknown) {
+        const err = withReason(raw);
         patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.retry });
         throw err;
       } finally {
@@ -98,27 +103,83 @@ interface Steps {
   midnightProvider: MidnightProvider;
 }
 
-/** The same providers, reporting each step of a call to `report`. */
+// Midnight.js replaces a provider's error with one that leaves out the reason,
+// so the wrappers below keep the original for the message. One transaction
+// runs at a time, so one slot is enough.
+let providerFailure: { what: string; error: unknown } | null = null;
+
+function keepReason<T>(what: string, call: Promise<T>): Promise<T> {
+  return call.catch((error: unknown) => {
+    providerFailure = { what, error };
+    throw error;
+  });
+}
+
+// 1AM takes one transaction at a time, and goes on counting one as pending for
+// a while after the indexer has shown it in a block. A request in that gap is
+// refused before the wallet does anything with it, so it's safe to ask again.
+const SETTLE_EVERY_MS = 4_000;
+const SETTLE_FOR_MS = 180_000;
+const stillPending = (err: unknown) => /already pending/i.test(errorMessage(err, ""));
+
+async function onceSettled<T>(ask: () => Promise<T>, onWait: () => void): Promise<T> {
+  const until = Date.now() + SETTLE_FOR_MS;
+  for (;;) {
+    try {
+      return await ask();
+    } catch (err: unknown) {
+      if (!stillPending(err) || Date.now() >= until) throw err;
+      onWait();
+      await new Promise((r) => setTimeout(r, SETTLE_EVERY_MS));
+    }
+  }
+}
+
+/** `err`, or a clearer one when a provider said why it failed. */
+export function withReason(err: unknown): unknown {
+  if (!providerFailure) return err;
+  const { what, error } = providerFailure;
+  return new Error(`${what}: ${errorMessage(error, "no reason given")}`, { cause: err });
+}
+
+/**
+ * The same providers, reporting each step of a call to `report`. Each keeps
+ * everything else it has: Midnight.js refuses a provider that doesn't declare
+ * which ledger it serves (`supportedEras`).
+ */
 export function instrument<P extends Steps>(p: P, report: (phase: TxPhase) => void): P {
   return {
     ...p,
     proofProvider: {
+      ...p.proofProvider,
       proveTx: (...args: Parameters<ProofProvider["proveTx"]>) => {
         report("proving");
-        return p.proofProvider.proveTx(...args);
+        return keepReason("The proof couldn't be made", p.proofProvider.proveTx(...args));
       },
     },
     walletProvider: {
       ...p.walletProvider,
       balanceTx: (...args: Parameters<WalletProvider["balanceTx"]>) => {
-        report("wallet");
-        return p.walletProvider.balanceTx(...args);
+        let waited = false;
+        const ask = () => {
+          // After a wait, "approve it" is right only if the wallet doesn't refuse again at once.
+          if (!waited) report("wallet");
+          const asked = p.walletProvider.balanceTx(...args);
+          const shown = waited ? setTimeout(() => report("wallet"), 1_500) : undefined;
+          return asked.finally(() => clearTimeout(shown));
+        };
+        const settling = () => {
+          waited = true;
+          report("settling");
+        };
+        return keepReason("Your wallet didn't go ahead", onceSettled(ask, settling));
       },
     },
     midnightProvider: {
+      ...p.midnightProvider,
       submitTx: async (...args: Parameters<MidnightProvider["submitTx"]>) => {
         report("sending");
-        const txId = await p.midnightProvider.submitTx(...args);
+        const txId = await keepReason("The network didn't take the transaction", p.midnightProvider.submitTx(...args));
         report("confirming");
         return txId;
       },

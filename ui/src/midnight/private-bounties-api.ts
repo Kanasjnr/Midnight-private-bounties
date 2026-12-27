@@ -47,6 +47,7 @@ import { Contract as TestTokenContractClass } from "../../../contract/managed/te
 import { Contract as PrivateBounties, Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";
 import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
+import { retryRefused } from "../../../contract/retry.js";
 import { NO_ANSWER, witnesses } from "../../../contract/witnesses.js";
 import {
   CompiledPrivateBountiesContract,
@@ -395,10 +396,20 @@ export async function commitTo(
     // Anyone can add a copy with a later time, so take the earliest.
     if (c.digest === digest && c.usableAt <= usableAt) [usableAt, made] = [c.usableAt, true];
   }
+  const checkTime = (at: bigint) => assertTimeToSubmit(deadline, at + CLOCK_LAG > clockSeconds() ? at + CLOCK_LAG : clockSeconds());
+  checkTime(usableAt);
+  if (!made) {
+    // Another solver's commit landing first can get this one refused. Each try
+    // names a new time, since the last one may be too close by now.
+    usableAt = await retryRefused(async () => {
+      const at = clockSeconds() + state.commitDelay + COMMIT_LANDING;
+      checkTime(at);
+      await commit(digest, at);
+      return at;
+    });
+  }
   const ready = usableAt + CLOCK_LAG;
-  assertTimeToSubmit(deadline, ready > clockSeconds() ? ready : clockSeconds());
-  if (!made) await commit(digest, usableAt);
-  const wait = usableAt + CLOCK_LAG - clockSeconds();
+  const wait = ready - clockSeconds();
   if (wait > 0n) {
     onWait?.(usableAt);
     await new Promise((resolve) => setTimeout(resolve, Number(wait) * 1000));

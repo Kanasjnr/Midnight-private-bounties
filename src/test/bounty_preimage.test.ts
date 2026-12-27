@@ -50,6 +50,7 @@ import {
 } from '../../contract/index.js';
 import { bountyWitnesses, createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 import { posterKeyFor } from '../../contract/keys.js';
+import { retryRefused } from '../../contract/retry.js';
 import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
@@ -146,8 +147,12 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
 
   /** The solver's first step: commit to an answer. Resolves once it can be submitted. */
   async function commit(p: Party, id: Uint8Array, answer: bigint[], label: string): Promise<bigint> {
-    const usableAt = BigInt(Math.floor(Date.now() / 1000)) + COMMIT_DELAY + COMMIT_LANDING;
-    await call(p, `${label} commit (${p.name})`, 'commit', [pure.commitmentFor(id, p.sk, answer), usableAt]);
+    // Another solver's commit landing first can get this one refused (retry.ts).
+    const usableAt = await retryRefused(async () => {
+      const at = BigInt(Math.floor(Date.now() / 1000)) + COMMIT_DELAY + COMMIT_LANDING;
+      await call(p, `${label} commit (${p.name})`, 'commit', [pure.commitmentFor(id, p.sk, answer), at]);
+      return at;
+    });
     // Past it by a margin, so the block time is past it too.
     await new Promise((r) => setTimeout(r, Math.max(0, Number(usableAt) * 1000 + 15_000 - Date.now())));
     return usableAt;

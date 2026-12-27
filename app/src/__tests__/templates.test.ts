@@ -33,8 +33,7 @@ import {
   type Template,
   type TemplateLedger,
 } from "~/midnight/verified-api";
-import { parseBoardCode } from "~/pages/setup";
-import { boardCode } from "~/pages/board";
+import { boardCode, parseBoardCode, parseInvite } from "~/lib/board-code";
 
 type PS = PrivateBountiesPrivateState;
 const POSTER_PK = "b0".repeat(32);
@@ -183,5 +182,15 @@ describe("board codes", () => {
     expect(parseBoardCode(`${a}.zz`)).toBeNull();
     expect(parseBoardCode(`${a}.${b}.${b}.${b}.${b}`)).toBeNull();
     expect(parseBoardCode("")).toBeNull();
+  });
+
+  it("takes a whole invite link or a bare code, and says when it's for another network", () => {
+    const [v, w] = ["ab".repeat(32), "cd".repeat(32)];
+    const code = { verified: v, work: w, factor: null, signed: null };
+    expect(parseInvite(` https://bounties.example/app/#/board/preview/${v}.${w} `, "preview")).toEqual({ code });
+    expect(parseInvite(`${v}.${w}`, "preprod")).toEqual({ code });
+    expect(parseInvite(`https://bounties.example/#/board/preprod/${v}`, "preview")).toEqual({ error: "That invite is for Preprod, and your wallet is on Preview." });
+    expect(parseInvite("https://bounties.example/#/board/preview/zz", "preview")).toHaveProperty("error");
+    expect(parseInvite("hello", "preview")).toHaveProperty("error");
   });
 });

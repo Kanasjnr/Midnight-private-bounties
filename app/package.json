@@ -8,15 +8,15 @@
   },
   "scripts": {
     "copy:zk": "node scripts/copy-zk.mjs",
-    "dev": "yarn copy:zk && vite --port 5174",
-    "build": "yarn copy:zk && tsc -b && vite build",
+    "dev": "npm run copy:zk && vite --port 5174",
+    "build": "npm run copy:zk && tsc -b && vite build",
     "preview": "vite preview --port 5174",
     "typecheck": "tsc -b",
     "test:unit": "vitest run"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "5.3.0",
     "@fontsource-variable/geist-mono": "5.3.0",
+    "@fontsource-variable/urbanist": "5.3.1",
     "@midnightntwrk/dapp-connector-api": "4.1.0",
     "@midnightntwrk/midnight-js-contracts": "6.0.0",
     "@midnightntwrk/midnight-js-dapp-connector-proof-provider": "6.0.0",
@@ -29,6 +29,7 @@
     "@midnightntwrk/midnight-js-utils": "6.0.0",
     "@midnightntwrk/wallet-sdk-address-format": "4.0.1",
     "clsx": "^2.1.1",
+    "level": "10.0.0",
     "lucide-react": "^0.525.0",
     "nostr-tools": "2.25.2",
     "react": "^19.1.0",

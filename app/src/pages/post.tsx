@@ -80,7 +80,7 @@ function TemplateChoice() {
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-col gap-4">
-        <h1 className="m-0 text-3xl font-semibold tracking-tight">A question with a checked answer</h1>
+        <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">A question with a checked answer</h1>
         <div role="group" aria-label="Template" className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3">
           {CHOICES.map(([k, label, about]) => (
             <button
@@ -100,7 +100,7 @@ function TemplateChoice() {
         <PostForm />
       ) : !slot.address ? (
         <p className="m-0 text-muted">
-          This board has no {t === "factor" ? "factor" : "signed-record"} contract yet. <a href={href({ name: "setup" })} className="text-link">Add one in setup</a>.
+          This board has no {t === "factor" ? "factor" : "signed-record"} contract yet. <a href={href({ name: "settings" })} className="text-link">Add one in board settings</a>.
         </p>
       ) : !slot.state ? (
         <Loading what="Reading the contract from the indexer" error={slot.joinError} />
@@ -231,7 +231,7 @@ function PostForm() {
                 </span>
               }
             >
-              <div className="flex h-10 items-center rounded-md border border-line-strong bg-page pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
+              <div className="flex h-11 items-center rounded-lg border border-line-strong bg-surface pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
                 <input id="reward" inputMode="numeric" value={reward} onChange={(e) => setReward(e.target.value)} className="h-full min-w-0 flex-1 border-0 bg-transparent px-3 tabular text-fg outline-none" />
                 <span className="text-sm text-muted">TEST</span>
               </div>
@@ -279,7 +279,7 @@ function PostForm() {
               </h1>
               <p className="m-0 text-muted">This goes on chain exactly as shown, and can't be edited or removed later.</p>
             </div>
-            <dl className="m-0 grid grid-cols-[140px_minmax(0,1fr)] overflow-hidden rounded-[10px] border border-line text-sm">
+            <dl className="m-0 grid grid-cols-[140px_minmax(0,1fr)] overflow-hidden rounded-lg border border-line text-sm">
               {(
                 [
                   ["Title", shownTitle],

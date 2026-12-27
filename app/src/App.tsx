@@ -1,7 +1,7 @@
 import { WalletProvider } from "@/providers/wallet-context";
 import { MidnightProvidersProvider } from "@/providers/midnight-providers";
-import { useRoute, type Route } from "~/router";
-import { SessionProvider } from "~/session";
+import { href, useRoute, type Route } from "~/router";
+import { SessionProvider, useSession } from "~/session";
 import { TxProvider } from "~/tx";
 import { TopBar } from "~/components/top-bar";
 import { Tray } from "~/components/tray";
@@ -12,6 +12,7 @@ import { PostPage } from "~/pages/post";
 import { PostStart, PostWorkPage } from "~/pages/post-work";
 import { WorkPage } from "~/pages/work";
 import { SetupPage } from "~/pages/setup";
+import { SettingsPage } from "~/pages/settings";
 import { IssuePage } from "~/pages/issue";
 import { useTheme, type Theme } from "~/theme";
 import { cx } from "~/components/ui";
@@ -33,9 +34,19 @@ export function App() {
 
 function Shell() {
   const route = useRoute();
+  // Setup has its own page frame.
+  if (route.name === "setup") {
+    return (
+      <>
+        <SetupPage />
+        <Tray />
+      </>
+    );
+  }
   return (
     <div className="flex min-h-screen flex-col">
       <TopBar route={route} />
+      {route.name !== "backup" && <BackupReminder />}
       <main className="mx-auto box-border w-full max-w-[1240px] flex-1 px-4 pt-8 pb-20 sm:px-8 sm:pt-12">
         <Page route={route} />
       </main>
@@ -45,10 +56,26 @@ function Shell() {
   );
 }
 
+/** Shown once there's something to lose, not before. */
+function BackupReminder() {
+  const { backup } = useSession();
+  if (!backup.due) return null;
+  return (
+    <div role="note" className="border-b border-warn-line bg-warn-bg px-4 py-2.5 text-center text-sm text-fg-2">
+      You now have bounties that only this browser can open.{" "}
+      <a href={href({ name: "backup" })} className="font-semibold text-link no-underline hover:text-link-hover">
+        Back up your keys
+      </a>
+    </div>
+  );
+}
+
 function Page({ route }: { route: Route }) {
   switch (route.name) {
     case "setup":
       return <SetupPage />;
+    case "settings":
+      return <SettingsPage />;
     case "issue":
       return <IssuePage />;
     case "backup":
@@ -80,14 +107,14 @@ function ThemeSwitch() {
     ["dark", "Dark"],
   ];
   return (
-    <div role="group" aria-label="Theme" className="inline-flex rounded-md border border-line p-0.5">
+    <div role="group" aria-label="Theme" className="inline-flex rounded-full border border-line p-0.5">
       {options.map(([t, label]) => (
         <button
           key={t}
           type="button"
           aria-pressed={theme === t}
           onClick={() => setTheme(t)}
-          className={cx("h-6 rounded-[5px] px-2 text-xs font-medium transition-colors", theme === t ? "bg-chip text-fg" : "text-faint hover:text-fg")}
+          className={cx("h-6 rounded-full px-2.5 text-xs font-medium transition-colors", theme === t ? "bg-chip text-fg" : "text-faint hover:text-fg")}
         >
           {label}
         </button>
