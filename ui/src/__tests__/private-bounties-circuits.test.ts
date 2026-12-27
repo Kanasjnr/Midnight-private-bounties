@@ -260,6 +260,37 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
     }
   });
 
+  it("sends a refused commit again with a new time, but not one the user turned down", async () => {
+    vi.useFakeTimers();
+    try {
+      const refusal = () => new Error("submitTx rejected the transaction (circuit 'commit').", { cause: new Error("rejected by the node") });
+      const declined = new Error("submitTx rejected the transaction (circuit 'commit').", { cause: Object.assign(new Error("no"), { code: "Rejected" }) });
+      const solve = async (commitFn: (digest: bigint, usableAt: bigint) => Promise<void>) => {
+        const at = BigInt(Math.floor(Date.now() / 1000));
+        const done = commitTo({ commitments: [], commitDelay: COMMIT_DELAY }, 7n, at + 100_000n, commitFn);
+        done.catch(() => {});
+        await vi.runAllTimersAsync();
+        return done;
+      };
+      const second = vi.fn<(digest: bigint, usableAt: bigint) => Promise<void>>().mockRejectedValueOnce(refusal()).mockResolvedValue();
+      const usableAt = await solve(second);
+      expect(second).toHaveBeenCalledTimes(2);
+      expect(second.mock.calls[1]).toEqual([7n, usableAt]);
+      expect(usableAt).toBeGreaterThan(second.mock.calls[0]![1]);
+
+      const never = vi.fn(async () => Promise.reject(refusal()));
+      await expect(solve(never)).rejects.toThrow(/submitTx rejected/);
+      expect(never).toHaveBeenCalledTimes(3);
+      for (const err of [declined, new Error("balanceTx rejected the transaction")]) {
+        const once = vi.fn(async () => Promise.reject(err));
+        await expect(solve(once)).rejects.toThrow(err.message);
+        expect(once).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives every bounty its own pseudonym and key", async () => {
     const poster = newPrivateState();
     const board = await Board.create(poster);

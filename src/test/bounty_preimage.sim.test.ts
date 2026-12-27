@@ -340,6 +340,23 @@ describe('bounty_preimage (in memory)', () => {
       expect(f.sim.ledger().commitments.size()).toEqual(2n);
     });
 
+    it("on a new board, one commit landing puts another over its cost limit until it's priced again (retry.ts)", async () => {
+      const f = await setup();
+      const { id } = await f.post();
+      const now = nowSec();
+      // One commit is there already, as in that race. It's one of the sizes where the next costs more.
+      await f.commit(id, f.answer, rand32(), now);
+      const before = f.sim.snapshot();
+      await f.commit(id, f.answer, rand32(), now);
+      const pending = f.sim.lastTranscript();
+      f.sim.restore(before);
+      const check = f.sim.priced(pending);
+      check(before);
+      await f.commit(id, f.answer, f.solverSk, now);
+      expect(() => check(f.sim.snapshot())).toThrow(/ran out of gas budget/);
+      f.sim.priced(pending)(f.sim.snapshot());
+    });
+
     it('needs the full delay, whatever time is claimed', async () => {
       const f = await setup();
       const { id } = await f.post();

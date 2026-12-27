@@ -872,7 +872,10 @@ The fixes change the contracts, so existing boards can't be joined and new ones 
 for verified answers (2026-12-27, [run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/52087706103)):
 5 of 6 tests pass**, among them the commit, the submit, the payout and a submit that lands after the deadline. The
 two-solver race failed: both solvers committed at the same moment, and the node rejected one commit without saying why.
-Two commits made against the same state both land in the simulator, which leaves out fees and gas, so the cause is 🔬 open. Accepted for now: relays can link a poster's bounties (M5).
+The likely cause, repeated in the simulator, is the cost limit each transaction carries: its cost on the state it was made
+from, plus 20%. While the set of commitments is small, one more entry can cost the next commit more than that. It's refused
+every time when the board had exactly one commitment, as in that run. Nothing is lost, because a commit pays nothing in. The app
+and the network suites now send a refused commit again (`contract/retry.ts`). 🔬 A Preview run has to confirm it. Accepted for now: relays can link a poster's bounties (M5).
 
 ### Enhancements
 
@@ -906,6 +909,6 @@ Each needs a `README.md`, an `AGENTS.md`, and simulator and network suites. This
 
 1. Move to 0.37.0 and Midnight.js 6 and regenerate `ui/` (done), and run every suite in CI.
 2. Fix F1, F2 and F3, then the third audit and its fixes (done), and run the Preview suites.
-3. Repeat the 1AM wallet run on this version, then the Preprod run.
-4. Merge `next-release` into `main`.
+3. Repeat the 1AM wallet run on this version (done on Preview, 2026-12-27).
+4. Merge `next-release` into `main`, then the Preprod run.
 5. Split out the examples in the order above.

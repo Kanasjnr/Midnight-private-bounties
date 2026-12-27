@@ -47,6 +47,7 @@ import {
   createConstructorContext,
   sampleContractAddress,
 } from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
+import * as v9 from '@midnightntwrk/midnight-js-protocol/v9';
 
 /** Coin public key used when the test doesn't pick one (hex, 32 bytes). */
 export const SIM_COIN_PUBLIC_KEY = '00'.repeat(32);
@@ -189,6 +190,23 @@ export class Sim<C extends SimContract<PS>, PS, L> {
     const text = (v: AlignedValue[]) => JSON.stringify(v, (_k, x: unknown) => (x instanceof Uint8Array ? hex(x) : typeof x === 'bigint' ? `${x}` : x));
     if (text(reads) !== text(expected)) throw new Error('the ledger changed since this call was proved');
     this.state = after.state;
+  }
+
+  /**
+   * Prices a transcript against the current state, the way a real call is
+   * priced when it's made: its cost there, plus the ledger's allowance.
+   * Returns a check that throws if it costs more than that on a later state.
+   */
+  priced(program: Op<AlignedValue>[]): (state: ChargedState) => void {
+    const at = (state: ChargedState) => {
+      const context = new v9.QueryContext(new v9.ChargedState(v9.StateValue.decode(state.state.encode())), this.address);
+      context.block = this.lastContext!.callContext.currentQueryContext.block;
+      return context;
+    };
+    const call = new v9.PreTranscript(at(this.state), program);
+    const [parts] = v9.partitionTranscripts([call], v9.LedgerParameters.initialParameters());
+    const transcript = parts![0] ?? parts![1]!;
+    return (state) => void at(state).runTranscript(transcript, v9.CostModel.initialCostModel());
   }
 
   /** The decoded public ledger, as an indexer would show it. */
