@@ -1,5 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { instrument, TxProvider, useTx, type TxPhase } from "~/tx";
 
 describe("instrument", () => {
@@ -25,6 +25,40 @@ describe("instrument", () => {
     const base = { proofProvider: { ...eras, proveTx: vi.fn() }, walletProvider: { ...eras, balanceTx: vi.fn() }, midnightProvider: { ...eras, submitTx: vi.fn() } };
     const p = instrument(base as never, () => {}) as unknown as typeof base;
     expect([p.proofProvider, p.walletProvider, p.midnightProvider].map((x) => x.supportedEras)).toEqual([["v9"], ["v9"], ["v9"]]);
+  });
+});
+
+describe("a wallet still busy with the last transaction", () => {
+  const PENDING = new Error("A transaction is already pending. Wait for it to confirm or expire before requesting another. (InternalError)");
+  const setup = (balanceTx: () => Promise<string>) => {
+    const phases: TxPhase[] = [];
+    const base = { proofProvider: { proveTx: vi.fn() }, walletProvider: { balanceTx }, midnightProvider: { submitTx: vi.fn() } };
+    return { phases, p: instrument(base as never, (ph) => phases.push(ph)) as unknown as typeof base };
+  };
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("waits and asks again, without failing", async () => {
+    const balanceTx = vi.fn<() => Promise<string>>().mockRejectedValueOnce(PENDING).mockRejectedValueOnce(PENDING).mockResolvedValue("balanced");
+    const { p, phases } = setup(balanceTx);
+    const done = p.walletProvider.balanceTx();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await done).toBe("balanced");
+    expect(balanceTx).toHaveBeenCalledTimes(3);
+    expect(phases).toEqual(["wallet", "settling", "settling"]);
+  });
+
+  it("never asks again after any other refusal, such as the user saying no", async () => {
+    const balanceTx = vi.fn(() => Promise.reject(new Error("User rejected the request")));
+    await expect(setup(balanceTx).p.walletProvider.balanceTx()).rejects.toThrow("User rejected");
+    expect(balanceTx).toHaveBeenCalledOnce();
+  });
+
+  it("gives up after three minutes, with the wallet's reason", async () => {
+    const done = setup(() => Promise.reject(PENDING)).p.walletProvider.balanceTx();
+    const failed = expect(done).rejects.toThrow("already pending");
+    await vi.advanceTimersByTimeAsync(200_000);
+    await failed;
   });
 });
 

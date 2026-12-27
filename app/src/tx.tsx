@@ -11,8 +11,11 @@ import type { MidnightProvider, ProofProvider, WalletProvider } from "@midnightn
 import { errorMessage } from "@/lib/errors";
 
 export const PHASES = ["preparing", "proving", "wallet", "sending", "confirming"] as const;
-/** "waiting" comes between the two transactions of a solve, while the commitment ages. */
-export type TxPhase = (typeof PHASES)[number] | "waiting";
+/**
+ * "waiting" comes between the two transactions of a solve, while the commitment ages.
+ * "settling" is a wait for the wallet to finish with the transaction before this one.
+ */
+export type TxPhase = (typeof PHASES)[number] | "waiting" | "settling";
 
 export interface TxEntry {
   id: number;
@@ -112,8 +115,28 @@ function keepReason<T>(what: string, call: Promise<T>): Promise<T> {
   });
 }
 
+// 1AM takes one transaction at a time, and goes on counting one as pending for
+// a while after the indexer has shown it in a block. A request in that gap is
+// refused before the wallet does anything with it, so it's safe to ask again.
+const SETTLE_EVERY_MS = 4_000;
+const SETTLE_FOR_MS = 180_000;
+const stillPending = (err: unknown) => /already pending/i.test(errorMessage(err, ""));
+
+async function onceSettled<T>(ask: () => Promise<T>, onWait: () => void): Promise<T> {
+  const until = Date.now() + SETTLE_FOR_MS;
+  for (;;) {
+    try {
+      return await ask();
+    } catch (err: unknown) {
+      if (!stillPending(err) || Date.now() >= until) throw err;
+      onWait();
+      await new Promise((r) => setTimeout(r, SETTLE_EVERY_MS));
+    }
+  }
+}
+
 /** `err`, or a clearer one when a provider said why it failed. */
-function withReason(err: unknown): unknown {
+export function withReason(err: unknown): unknown {
   if (!providerFailure) return err;
   const { what, error } = providerFailure;
   return new Error(`${what}: ${errorMessage(error, "no reason given")}`, { cause: err });
@@ -137,8 +160,19 @@ export function instrument<P extends Steps>(p: P, report: (phase: TxPhase) => vo
     walletProvider: {
       ...p.walletProvider,
       balanceTx: (...args: Parameters<WalletProvider["balanceTx"]>) => {
-        report("wallet");
-        return keepReason("Your wallet didn't go ahead", p.walletProvider.balanceTx(...args));
+        let waited = false;
+        const ask = () => {
+          // After a wait, "approve it" is right only if the wallet doesn't refuse again at once.
+          if (!waited) report("wallet");
+          const asked = p.walletProvider.balanceTx(...args);
+          const shown = waited ? setTimeout(() => report("wallet"), 1_500) : undefined;
+          return asked.finally(() => clearTimeout(shown));
+        };
+        const settling = () => {
+          waited = true;
+          report("settling");
+        };
+        return keepReason("Your wallet didn't go ahead", onceSettled(ask, settling));
       },
     },
     midnightProvider: {

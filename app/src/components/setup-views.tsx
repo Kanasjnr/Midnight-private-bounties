@@ -594,7 +594,7 @@ export function CreatingView({ progress, running, error, wallet, ready, onStart,
                   {PARTS[s][0]}
                   <span className="sr-only">{done ? " (done)" : active ? " (in progress)" : ""}</span>
                 </span>
-                <span className="text-sm text-muted">{active ? `Making the proof, then ${wallet} asks you to approve` : PARTS[s][1]}</span>
+                <span className="text-sm text-muted">{active ? `${wallet} asks you to approve it. This can take a minute` : PARTS[s][1]}</span>
               </span>
             </li>
           );

@@ -57,7 +57,7 @@ import { createBoard, nextStage, parseProgress, type CreateProgress, type Create
 import { errorMessage } from "@/lib/errors";
 import { storage } from "@/lib/storage";
 import type { BoardAddresses } from "~/midnight/backup";
-import { instrument, useTx } from "~/tx";
+import { instrument, useTx, withReason } from "~/tx";
 
 /** What a new board's owner starts with, enough to post a few bounties. */
 export const FIRST_TOKENS = 1_000n;
@@ -409,7 +409,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // result here, so these go without one: `start` is the retry.
       const step = async <T,>(label: string, subject: string, fn: () => Promise<T>): Promise<T> => {
         let failed: unknown;
-        const out = await run(label, subject, () => fn().catch((err: unknown) => Promise.reject((failed = err))), { retry: false });
+        const out = await run(label, subject, () => fn().catch((err: unknown) => Promise.reject((failed = withReason(err)))), { retry: false });
         if (failed !== undefined) throw failed;
         return out as T;
       };

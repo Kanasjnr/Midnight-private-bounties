@@ -16,6 +16,8 @@ function phaseText(phase: TxPhase, wallet: boolean): string {
       return wallet ? "the wallet is making the proof" : "making the proof on your machine";
     case "wallet":
       return "approve it in your wallet";
+    case "settling":
+      return "your wallet is finishing the last transaction; this goes on by itself";
     case "sending":
       return "sending to the network";
     case "confirming":
@@ -96,7 +98,7 @@ export function Tray() {
 }
 
 function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss: () => void }) {
-  const step = e.phase === "waiting" ? PHASES.length : PHASES.indexOf(e.phase);
+  const step = e.phase === "waiting" ? PHASES.length : PHASES.indexOf(e.phase === "settling" ? "wallet" : e.phase);
   return (
     <li className="flex flex-col gap-2 border-b border-line-soft px-4 py-3 last:border-b-0">
       <div className="flex items-start gap-3">
