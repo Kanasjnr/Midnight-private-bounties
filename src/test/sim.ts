@@ -90,6 +90,8 @@ export class Sim<C extends SimContract<PS>, PS, L> {
   coinPublicKey: string;
   /** The private state the next call's witnesses see. Assign to swap it. */
   privateState: PS;
+  /** Block time later calls see, in seconds; undefined follows the wall clock. */
+  time: bigint | undefined;
   /** The context the last call returned: zswap inputs/outputs, gas, etc. */
   lastContext: CircuitContext<PS> | undefined;
 
@@ -138,6 +140,7 @@ export class Sim<C extends SimContract<PS>, PS, L> {
       coinPublicKeyOrZswapState: this.coinPublicKey,
       contractState: this.state,
       privateState: this.privateState,
+      ...(this.time === undefined ? {} : { time: Number(this.time) }),
     });
     const out = await (
       fn as (ctx: CircuitContext<PS>, ...a: unknown[]) => Promise<CircuitResults<PS, CircuitResult<C, K>>>

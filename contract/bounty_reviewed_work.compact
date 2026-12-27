@@ -83,7 +83,7 @@ constructor(color: Bytes<32>, minimumReward: Uint<128>, minimumWindow: Uint<64>,
   // mean silence never pays. The cap keeps `until + collectWindow` from
   // overflowing, which would lock the reward for good.
   assert(disclose(slackSecs) > 0 && disclose(collectSecs) > 0, "Windows must be positive");
-  assertWindowLength(disclose(slackSecs));
+  assert(disclose(slackSecs) <= 86400, "Slack is over a day");
   assertWindowLength(disclose(collectSecs));
   slack = disclose(slackSecs);
   collectWindow = disclose(collectSecs);
@@ -162,8 +162,11 @@ export circuit postWork(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: Jub
   Deadline_assertRecent(disclose(postedAt));
   Deadline_assertWindow(disclose(postedAt), t.deadline, minWindow);
   Ecdh_assertValidPublicKey(disclose(posterPk));
-  assert(t.deliveryWindow > 0 && t.reviewWindow > 0, "Windows must be positive");
-  assert(!t.hasArbiter || t.appealWindow > 0, "An arbiter needs an appeal window");
+  // Whoever sets a window end can cut up to `slack` from it, so every window is
+  // at least twice that: half of it always survives (third audit, M1).
+  const shortest = (slack + slack) as Uint<64>;
+  assert(t.deliveryWindow >= shortest && t.reviewWindow >= shortest, "Window is too short");
+  assert(!t.hasArbiter || t.appealWindow >= shortest, "Appeal window is too short");
   assertWindowLength(t.deliveryWindow);
   assertWindowLength(t.reviewWindow);
   assertWindowLength(t.appealWindow);
@@ -211,17 +214,24 @@ export circuit assign(id: Bytes<32>, contributor: Bytes<32>, deliverBy: Uint<64>
   setState(workId, w, Status.ASSIGNED, disclose(contributor), end);
 }
 
-// First-to-claim mode: the poster reopens a claim before anything is
-// submitted, so nobody can keep the work blocked by claiming it again and
-// again (the squatting decision, ARCHITECTURE.md section 5). Applicant mode
-// doesn't need it: the poster chose who works on it.
-export circuit release(id: Bytes<32>): [] {
+// First-to-claim mode: the poster cuts a claim short, so nobody can keep the
+// work blocked by claiming it again and again (the squatting decision,
+// ARCHITECTURE.md section 5). It is notice, not an instant release: the
+// contributor keeps at least `slack` to deliver, after which anyone can reopen.
+// Otherwise the poster could read a pending submission and release the claim
+// before it lands, keeping the work with no review and no appeal (third audit,
+// M2). Applicant mode doesn't need it: the poster chose who works on it.
+export circuit release(id: Bytes<32>, deliverBy: Uint<64>): [] {
   const workId = disclose(id);
+  const end = disclose(deliverBy);
   const w = load(workId);
   assert(w.terms.firstToClaim, "Only first-to-claim work can be released");
   assert(w.poster == me(pad(32, "bounty:poster"), workId), "Only the poster can release");
   assert(w.status == Status.ASSIGNED, "Nothing to release");
-  setState(workId, w, Status.OPEN, default<Bytes<32>>, 0);
+  assert(end < w.until, "Already ends by then");
+  assert(end >= slack, "Notice is too short");
+  assert(blockTimeLte((end - slack) as Uint<64>), "Notice is too short");
+  setState(workId, w, Status.ASSIGNED, w.contributor, end);
 }
 
 export circuit submit(id: Bytes<32>, reviewBy: Uint<64>): [] {
@@ -247,6 +257,8 @@ export circuit approve(id: Bytes<32>): [] {
   const w = load(workId);
   assert(w.poster == me(pad(32, "bounty:poster"), workId), "Only the poster can approve");
   assert(w.status == Status.SUBMITTED, "Nothing to approve");
+  // Later it isn't needed, and would only disturb a pending collect.
+  Deadline_assertOpen(w.until);
   setState(workId, w, Status.APPROVED, w.contributor, w.until);
 }
 

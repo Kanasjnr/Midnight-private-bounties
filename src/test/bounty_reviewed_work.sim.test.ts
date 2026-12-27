@@ -130,9 +130,29 @@ describe('reviewed work (in memory)', () => {
       const YEAR = 31_536_000n;
       await expectRejects(() => setup({ slack: 0n }), 'Windows must be positive');
       await expectRejects(() => setup({ collect: 0n }), 'Windows must be positive');
-      await expectRejects(() => setup({ slack: YEAR + 1n }), 'Window is too long');
+      await expectRejects(() => setup({ slack: 86_401n }), 'Slack is over a day');
       await expectRejects(() => setup({ collect: 2n ** 64n - 1n }), 'Window is too long');
-      await setup({ slack: YEAR, collect: YEAR });
+      await setup({ slack: 86_400n, collect: YEAR });
+    });
+  });
+
+  describe('windows and slack (third audit, M1)', () => {
+    it('refuses a window that slack could cut to nothing', async () => {
+      const f = await setup({ slack: 900n });
+      const t = { deliveryWindow: 1800n, reviewWindow: 1800n, deadline: nowSec() + 7200n };
+      await expectRejects(() => f.post({ ...t, deliveryWindow: 1799n }), 'Window is too short');
+      await expectRejects(() => f.post({ ...t, reviewWindow: 1799n }), 'Window is too short');
+      await expectRejects(() => f.post({ ...t, hasArbiter: true, arbiter: rand32(), appealWindow: 1799n }), 'Appeal window is too short');
+      await f.post({ ...t, hasArbiter: true, arbiter: rand32(), appealWindow: 1800n });
+    });
+
+    it('leaves approve nothing to disturb once the review window has passed (third audit, L3)', async () => {
+      const f = await setup();
+      const { id } = await f.submitted();
+      f.sim.time = f.work(id).until;
+      await expectRejects(() => f.poster().call('approve', id), 'Deadline has passed');
+      await f.contributor().call('collect', id, freshCoin(0n));
+      expect(f.work(id).status).toEqual(Status.PAID);
     });
   });
 
@@ -182,14 +202,14 @@ describe('reviewed work (in memory)', () => {
 
     it('reopens for anyone once the delivery window runs out, and can be claimed again', async () => {
       const f = await setup();
-      const { id } = await f.claimed({ deliveryWindow: 3n });
+      const { id } = await f.claimed({ deliveryWindow: 6n });
       await expectRejects(() => f.other().call('reopen', id), 'Deadline has not passed');
-      await sleep(4);
+      await sleep(7);
       await expectRejects(() => f.contributor().call('submit', id, nowSec() + 10n), 'Deadline has passed');
       await f.other().call('reopen', id);
       expect(f.work(id).status).toEqual(Status.OPEN);
       expect(hex(f.work(id).contributor)).toEqual(hex(new Uint8Array(32)));
-      await f.other().call('claim', id, nowSec() + 3n);
+      await f.other().call('claim', id, nowSec() + 6n);
       expect(hex(f.work(id).contributor)).toEqual(hex(f.pseudonym(id, f.otherSk)));
     });
 
@@ -230,9 +250,9 @@ describe('reviewed work (in memory)', () => {
 
     it('silence pays: collect waits for approval or for the review window to end', async () => {
       const f = await setup();
-      const { id } = await f.submitted({ reviewWindow: 3n });
+      const { id } = await f.submitted({ reviewWindow: 6n });
       await expectRejects(() => f.contributor().call('collect', id, freshCoin(0n)), 'Not approved, and the review window is still open');
-      await sleep(4);
+      await sleep(7);
       // The poster missed the window: too late to reject.
       await expectRejects(() => f.poster().call('reject', id, nowSec() + 10n), 'Deadline has passed');
       await f.contributor().call('collect', id, freshCoin(0n));
@@ -271,7 +291,7 @@ describe('reviewed work (in memory)', () => {
       const f = await setup();
       await expectRejects(
         () => f.post({ hasArbiter: true, arbiter: pureCircuits.arbiterId(f.arbiterSk), appealWindow: 0n }),
-        'An arbiter needs an appeal window',
+        'Appeal window is too short',
       );
     });
 
@@ -294,9 +314,9 @@ describe('reviewed work (in memory)', () => {
 
     it('after the appeal window, anyone can reopen and the arbiter can no longer overturn', async () => {
       const f = await setup();
-      const { id } = await withArbiter(f, { appealWindow: 3n });
-      await f.poster().call('reject', id, nowSec() + 3n);
-      await sleep(4);
+      const { id } = await withArbiter(f, { appealWindow: 6n });
+      await f.poster().call('reject', id, nowSec() + 6n);
+      await sleep(7);
       await expectRejects(() => f.arbiter().call('overturn', id), 'Deadline has passed');
       await f.other().call('reopen', id);
       expect(f.work(id).status).toEqual(Status.OPEN);
@@ -316,7 +336,7 @@ describe('reviewed work (in memory)', () => {
       const f = await setup();
       const { id } = await f.post({ deadline: nowSec() + 3n });
       await expectRejects(() => f.poster().call('refund', id, freshCoin(0n)), 'Deadline has not passed');
-      await sleep(4);
+      await sleep(7);
       await expectRejects(() => f.other().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
       await f.poster().call('refund', id, freshCoin(0n));
       expect(f.work(id).status).toEqual(Status.REFUNDED);
@@ -325,10 +345,10 @@ describe('reviewed work (in memory)', () => {
 
     it('refunds an assignment that ran out, but never submitted work', async () => {
       const f = await setup();
-      const a = await f.claimed({ deliveryWindow: 3n, deadline: nowSec() + 4n });
+      const a = await f.claimed({ deliveryWindow: 6n, deadline: nowSec() + 7n });
       const s = await setup();
-      const b = await s.submitted({ deliveryWindow: 3n, reviewWindow: 30n, deadline: nowSec() + 4n });
-      await sleep(5);
+      const b = await s.submitted({ deliveryWindow: 6n, reviewWindow: 30n, deadline: nowSec() + 7n });
+      await sleep(8);
       await f.poster().call('refund', a.id, freshCoin(0n));
       expect(f.work(a.id).status).toEqual(Status.REFUNDED);
       await expectRejects(() => s.poster().call('refund', b.id, freshCoin(0n)), 'Still collectable');
@@ -365,34 +385,52 @@ describe('reviewed work (in memory)', () => {
       await expectRejects(() => f.post({ appealWindow: 31536001n }), 'Window is too long');
     });
 
-    it('release: the poster reopens a first-to-claim assignment before anything is submitted', async () => {
+    it('release: gives notice, during which a delivery still counts (third audit, M2)', async () => {
       const f = await setup();
       const { id } = await f.claimed();
-      await expectRejects(() => f.contributor().call('release', id), 'Only the poster can release');
-      await f.poster().call('release', id);
-      expect(f.work(id).status).toEqual(Status.OPEN);
-      expect(hex(f.work(id).contributor)).toEqual(hex(new Uint8Array(32)));
-      // Someone else can claim it now.
-      await f.other().call('claim', id, nowSec() + 10n);
+      const now = nowSec();
+      await expectRejects(() => f.contributor().call('release', id, now + 7n), 'Only the poster can release');
+      await expectRejects(() => f.poster().call('release', id, now), 'Notice is too short');
+      await expectRejects(() => f.poster().call('release', id, f.work(id).until), 'Already ends by then');
+      f.sim.time = now;
+      await f.poster().call('release', id, now + SLACK);
+      expect(f.work(id)).toMatchObject({ status: Status.ASSIGNED, until: now + SLACK });
+      // Once it's down to the minimum notice, it can't be cut again.
+      f.sim.time = now + 1n;
+      await expectRejects(() => f.poster().call('release', id, now + SLACK - 1n), 'Notice is too short');
+      await f.contributor().call('submit', id, now + 1n + 10n);
+      expect(f.work(id).status).toEqual(Status.SUBMITTED);
+    });
+
+    it('release: once the notice runs out, anyone can reopen and claim', async () => {
+      const f = await setup();
+      const { id } = await f.claimed({ deadline: nowSec() + 1000n });
+      const now = nowSec();
+      f.sim.time = now;
+      await f.poster().call('release', id, now + SLACK);
+      f.sim.time = now + SLACK;
+      await expectRejects(() => f.contributor().call('submit', id, now + SLACK + 10n), 'Deadline has passed');
+      await f.other().call('reopen', id);
+      await f.other().call('claim', id, now + SLACK + 10n);
       expect(hex(f.work(id).contributor)).toEqual(hex(f.pseudonym(id, f.otherSk)));
     });
 
     it('release: not once work is submitted, and not in applicant mode', async () => {
       const f = await setup();
       const { id } = await f.submitted();
-      await expectRejects(() => f.poster().call('release', id), 'Nothing to release');
+      await expectRejects(() => f.poster().call('release', id, nowSec() + 4n), 'Nothing to release');
       const p = await f.post({ firstToClaim: false });
       await f.poster().call('assign', p.id, f.pseudonym(p.id, f.contributorSk), nowSec() + 10n);
-      await expectRejects(() => f.poster().call('release', p.id), 'Only first-to-claim work can be released');
+      await expectRejects(() => f.poster().call('release', p.id, nowSec() + 4n), 'Only first-to-claim work can be released');
     });
 
     it('collect-by: approved work left uncollected goes back to the poster', async () => {
       const f = await setup({ collect: 3n });
-      const { id } = await f.submitted({ reviewWindow: 3n });
+      const { id } = await f.submitted({ reviewWindow: 6n });
       await f.poster().call('approve', id);
       await expectRejects(() => f.poster().call('refund', id, freshCoin(0n)), 'Still collectable');
-      // review-by (3 s) plus collect-by (3 s) has to pass.
-      await sleep(7);
+      // review-by (6 s) plus collect-by (3 s) has to pass.
+      await sleep(10);
       await expectRejects(() => f.contributor().call('collect', id, freshCoin(0n)), 'Past the collect-by time');
       await expectRejects(() => f.other().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
       await f.poster().call('refund', id, freshCoin(0n));
@@ -404,14 +442,14 @@ describe('reviewed work (in memory)', () => {
       // Margins of several seconds, so a slow call on a loaded machine doesn't
       // land on the wrong side of a window.
       const f = await setup({ collect: 8n });
-      const a = await f.submitted({ reviewWindow: 3n });
-      const b = await f.submitted({ reviewWindow: 3n });
-      await sleep(4);
+      const a = await f.submitted({ reviewWindow: 6n });
+      const b = await f.submitted({ reviewWindow: 6n });
+      await sleep(7);
       // Past review-by, inside collect-by: silence pays, and the poster can't take it back.
       await expectRejects(() => f.poster().call('refund', a.id, freshCoin(0n)), 'Still collectable');
       await f.contributor().call('collect', a.id, freshCoin(0n));
       expect(f.work(a.id).status).toEqual(Status.PAID);
-      // Past b's review-by (3 s) plus collect-by (8 s).
+      // Past b's review-by (6 s) plus collect-by (8 s).
       await sleep(Math.max(0, Number(f.work(b.id).until + 9n - nowSec())));
       await expectRejects(() => f.contributor().call('collect', b.id, freshCoin(0n)), 'Past the collect-by time');
       await f.poster().call('refund', b.id, freshCoin(0n));
