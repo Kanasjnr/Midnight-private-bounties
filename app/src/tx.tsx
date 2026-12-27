@@ -61,6 +61,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
     async (label, subject, fn, opts) => {
       const id = nextId.current++;
       current.current = id;
+      providerFailure = null;
       // Newest first, and keep the tray short.
       setEntries((prev) => [
         { id, label, subject, phase: "preparing", state: "running", startedAt: Date.now() },
@@ -70,7 +71,8 @@ export function TxProvider({ children }: { children: ReactNode }) {
         const result = await fn();
         patch(id, { state: "done", endedAt: Date.now(), href: opts?.href?.(result) });
         return result;
-      } catch (err: unknown) {
+      } catch (raw: unknown) {
+        const err = withReason(raw);
         patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.retry });
         throw err;
       } finally {
@@ -98,27 +100,52 @@ interface Steps {
   midnightProvider: MidnightProvider;
 }
 
-/** The same providers, reporting each step of a call to `report`. */
+// Midnight.js replaces a provider's error with one that leaves out the reason,
+// so the wrappers below keep the original for the message. One transaction
+// runs at a time, so one slot is enough.
+let providerFailure: { what: string; error: unknown } | null = null;
+
+function keepReason<T>(what: string, call: Promise<T>): Promise<T> {
+  return call.catch((error: unknown) => {
+    providerFailure = { what, error };
+    throw error;
+  });
+}
+
+/** `err`, or a clearer one when a provider said why it failed. */
+function withReason(err: unknown): unknown {
+  if (!providerFailure) return err;
+  const { what, error } = providerFailure;
+  return new Error(`${what}: ${errorMessage(error, "no reason given")}`, { cause: err });
+}
+
+/**
+ * The same providers, reporting each step of a call to `report`. Each keeps
+ * everything else it has: Midnight.js refuses a provider that doesn't declare
+ * which ledger it serves (`supportedEras`).
+ */
 export function instrument<P extends Steps>(p: P, report: (phase: TxPhase) => void): P {
   return {
     ...p,
     proofProvider: {
+      ...p.proofProvider,
       proveTx: (...args: Parameters<ProofProvider["proveTx"]>) => {
         report("proving");
-        return p.proofProvider.proveTx(...args);
+        return keepReason("The proof couldn't be made", p.proofProvider.proveTx(...args));
       },
     },
     walletProvider: {
       ...p.walletProvider,
       balanceTx: (...args: Parameters<WalletProvider["balanceTx"]>) => {
         report("wallet");
-        return p.walletProvider.balanceTx(...args);
+        return keepReason("Your wallet didn't go ahead", p.walletProvider.balanceTx(...args));
       },
     },
     midnightProvider: {
+      ...p.midnightProvider,
       submitTx: async (...args: Parameters<MidnightProvider["submitTx"]>) => {
         report("sending");
-        const txId = await p.midnightProvider.submitTx(...args);
+        const txId = await keepReason("The network didn't take the transaction", p.midnightProvider.submitTx(...args));
         report("confirming");
         return txId;
       },
