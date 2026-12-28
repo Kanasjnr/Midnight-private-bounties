@@ -18,14 +18,17 @@ import { Contract, ledger, pureCircuits } from "../../../contract/managed/bounty
 import { posterKeyFor } from "../../../contract/keys.js";
 import { witnesses } from "../../../contract/witnesses.js";
 import type { PrivateBountiesPrivateState } from "@/midnight/contract";
-import { encodeAnswer, freshCoin, newPrivateState, tokenColor } from "@/midnight/private-bounties-api";
+import { encodeAnswer, newPrivateState } from "@/midnight/private-bounties-api";
 import {
+  assertFairWindows,
+  COLLECT_WINDOW,
   contributorPseudonym,
   checkedPosterKey,
   makeApplication,
   noticeEnd,
   openApplication,
   readSubmission,
+  SLACK as APP_SLACK,
   windowEnd,
   workActionError,
   WorkStatus,
@@ -44,7 +47,8 @@ const POSTER_PK = "b0".repeat(32);
 const CONTRIB_PK = "a0".repeat(32);
 const OTHER_PK = "c0".repeat(32);
 const ADDRESS = sampleContractAddress();
-const COLOR = tokenColor(sampleContractAddress());
+const POSTER_WALLET = { bytes: new Uint8Array(32).fill(0xb1) };
+const WORKER_WALLET = { bytes: new Uint8Array(32).fill(0xa1) };
 const REWARD = 100n;
 const SLACK = 900n;
 const LINK = "https://github.com/example/repo/pull/42";
@@ -61,7 +65,7 @@ class Board {
   data!: Awaited<ReturnType<typeof contract.initialState>>["currentContractState"]["data"];
   static async create(poster: PS, collect: bigint): Promise<Board> {
     const b = new Board();
-    b.data = (await contract.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, 1n, 0n, SLACK, collect)).currentContractState.data;
+    b.data = (await contract.initialState(createConstructorContext(poster, POSTER_PK), 1n, 0n, SLACK, collect)).currentContractState.data;
     return b;
   }
   get ledger(): WorkLedger {
@@ -117,7 +121,7 @@ async function post(f: F, t: Partial<Terms> = {}) {
     ...t,
   };
   await f.board.call("postWork", POSTER_PK, f.poster, (ctx) =>
-    c.postWork(ctx, salt, freshCoin(COLOR.hex, REWARD), pureCircuits.posterPublicKey(key), terms, "Write a guide", "Link the PR.", nowSec() - 60n),
+    c.postWork(ctx, salt, REWARD, POSTER_WALLET, pureCircuits.posterPublicKey(key), terms, "Write a guide", "Link the PR.", nowSec() - 60n),
   );
   return id;
 }
@@ -150,9 +154,9 @@ function runAction(action: WorkAction, v: WorkView, extra: { pseudonym?: Uint8Ar
       case "reopen":
         return c.reopen(ctx, v.id);
       case "collect":
-        return c.collect(ctx, v.id, freshCoin(COLOR.hex, 0n));
+        return c.collect(ctx, v.id, WORKER_WALLET);
       case "refund":
-        return c.refund(ctx, v.id, freshCoin(COLOR.hex, 0n));
+        return c.refund(ctx, v.id);
     }
   };
 }
@@ -289,5 +293,13 @@ describe("reviewed work, against the compiled contract", { timeout: 120_000 }, (
     expect(workActionError("collect", f.board.ledger, view(f, id, f.contributor), nowSec())).toEqual("Past the collect-by time");
     expect(workActionError("refund", f.board.ledger, view(f, id, f.poster), nowSec())).toBeNull();
     expect(workItem(view(f, id, f.poster), f.board.ledger, ADDRESS, nowSec()).needs).toEqual("refund");
+  });
+});
+
+describe("the settings of a board someone else made", () => {
+  it("are refused when silence wouldn't really pay, or the slack isn't the app's (fourth audit, M1)", () => {
+    expect(() => assertFairWindows({ slack: APP_SLACK, collectWindow: COLLECT_WINDOW })).not.toThrow();
+    expect(() => assertFairWindows({ slack: APP_SLACK, collectWindow: 1n })).toThrow("too little time");
+    expect(() => assertFairWindows({ slack: 1n, collectWindow: COLLECT_WINDOW })).toThrow("time limits");
   });
 });

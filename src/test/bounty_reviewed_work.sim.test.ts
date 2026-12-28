@@ -6,7 +6,7 @@
 // seconds and sleep.
 
 import { describe, expect, it } from 'vitest';
-import { Sim, assertNotInPublicState, expectRejects } from './sim.js';
+import { Sim, assertNotInPublicState, expectRejects, walletOf } from './sim.js';
 import {
   CompactTypeBytes,
   CompactTypeVector,
@@ -17,13 +17,12 @@ import { Contract, ledger, pureCircuits, Status, type Terms } from '../../contra
 import { bountyWitnesses, createBountyPrivateState, randomScalar } from '../../contract/witnesses.js';
 
 const REWARD = 100n;
-const STAKE = 10n;
 const SLACK = 3n;
 // Long enough that no test below runs into it, except the ones that set their own.
 const COLLECT = 60n;
 const TITLE = 'Write a migration guide for the latest SDK';
 const DETAILS = 'Cover every breaking change, with a before and after for each. Link the PR when done.';
-const POSTER_PK = 'b0'.repeat(32); // coin public keys, hex
+const POSTER_PK = 'b0'.repeat(32); // coin public keys, hex, and the wallets' NIGHT addresses too
 const CONTRIBUTOR_PK = 'a0'.repeat(32);
 const OTHER_PK = 'c0'.repeat(32);
 const ARBITER_PK = 'd0'.repeat(32);
@@ -43,8 +42,8 @@ const fieldBytes = (x: bigint): Uint8Array => {
   return b;
 };
 
-const color = rand32();
-const freshCoin = (value: bigint) => ({ nonce: rand32(), color, value });
+const CONTRIBUTOR = walletOf(CONTRIBUTOR_PK);
+const OTHER = walletOf(OTHER_PK);
 
 interface Options {
   minReward?: bigint;
@@ -64,7 +63,7 @@ async function setup({ minReward = 1n, minWindow = 0n, collect = COLLECT, slack 
     contract: new Contract(bountyWitnesses),
     ledger,
     privateState: createBountyPrivateState(posterSk),
-    args: [color, minReward, minWindow, slack, collect],
+    args: [minReward, minWindow, slack, collect],
     coinPublicKey: POSTER_PK,
   });
   const as = (pk: string, sk: Uint8Array, answer?: bigint[]) => {
@@ -89,7 +88,7 @@ async function setup({ minReward = 1n, minWindow = 0n, collect = COLLECT, slack 
   const post = async (t: Partial<Terms> = {}, reward = REWARD, postedAt = nowSec() - 60n) => {
     const salt = rand32();
     const tt = terms(t);
-    await poster().call('postWork', salt, freshCoin(reward), pureCircuits.posterPublicKey(posterKey), tt, TITLE, DETAILS, postedAt);
+    await poster().call('postWork', salt, reward, walletOf(POSTER_PK), pureCircuits.posterPublicKey(posterKey), tt, TITLE, DETAILS, postedAt);
     return { id: pureCircuits.bountyIdFor(salt, posterSk), salt, terms: tt };
   };
   const work = (id: Uint8Array) => sim.ledger().works.lookup(id);
@@ -101,11 +100,8 @@ async function setup({ minReward = 1n, minWindow = 0n, collect = COLLECT, slack 
       id,
       sk,
     ]);
-  /** Coin outputs of the last call that pay `pk` exactly `value`. */
-  const paid = (pk: string, value: bigint) =>
-    (sim.lastContext?.callContext.currentZswapLocalState?.outputs ?? []).filter(
-      (o) => o.recipient.is_left && hex(o.recipient.left.bytes) === pk && o.coinInfo.value === value,
-    );
+  /** The last call's payments of exactly `value` to `pk`. */
+  const paid = (pk: string, value: bigint) => sim.night().paid.filter((p) => p.to === pk && p.amount === value);
   /** Claim in first-to-claim mode with a deliver-by at exactly now + window. */
   const claimed = async (t: Partial<Terms> = {}) => {
     const p = await post(t);
@@ -151,7 +147,7 @@ describe('reviewed work (in memory)', () => {
       const { id } = await f.submitted();
       f.sim.time = f.work(id).until;
       await expectRejects(() => f.poster().call('approve', id), 'Deadline has passed');
-      await f.contributor().call('collect', id, freshCoin(0n));
+      await f.contributor().call('collect', id, CONTRIBUTOR);
       expect(f.work(id).status).toEqual(Status.PAID);
     });
   });
@@ -251,36 +247,28 @@ describe('reviewed work (in memory)', () => {
     it('silence pays: collect waits for approval or for the review window to end', async () => {
       const f = await setup();
       const { id } = await f.submitted({ reviewWindow: 6n });
-      await expectRejects(() => f.contributor().call('collect', id, freshCoin(0n)), 'Not approved, and the review window is still open');
+      await expectRejects(() => f.contributor().call('collect', id, CONTRIBUTOR), 'Not approved, and the review window is still open');
       await sleep(7);
       // The poster missed the window: too late to reject.
       await expectRejects(() => f.poster().call('reject', id, nowSec() + 10n), 'Deadline has passed');
-      await f.contributor().call('collect', id, freshCoin(0n));
+      await f.contributor().call('collect', id, CONTRIBUTOR);
       expect(f.work(id).status).toEqual(Status.PAID);
       expect(f.paid(CONTRIBUTOR_PK, REWARD)).toHaveLength(1);
     });
   });
 
   describe('3. collect', () => {
-    it('merges the contributor’s fresh coin first and pays reward plus coin to the caller', async () => {
+    it('pays the whole reward to the contributor’s wallet, once', async () => {
       const f = await setup();
       const { id } = await f.submitted();
       await f.poster().call('approve', id);
-      await expectRejects(() => f.other().call('collect', id, freshCoin(STAKE)), 'Only the contributor can collect');
-      await f.contributor().call('collect', id, freshCoin(STAKE));
-      expect(f.paid(CONTRIBUTOR_PK, REWARD + STAKE)).toHaveLength(1);
-      expect(f.sim.ledger().escrows.member(id)).toBe(false);
+      await expectRejects(() => f.other().call('collect', id, OTHER), 'Only the contributor can collect');
+      await f.contributor().call('collect', id, CONTRIBUTOR);
+      expect(f.sim.night()).toEqual({ taken: 0n, paid: [{ to: CONTRIBUTOR_PK, amount: REWARD }] });
       expect(f.work(id).status).toEqual(Status.PAID);
-      await expectRejects(() => f.contributor().call('collect', id, freshCoin(STAKE)), 'Not approved, and the review window is still open');
+      await expectRejects(() => f.contributor().call('collect', id, CONTRIBUTOR), 'Not approved, and the review window is still open');
     });
 
-    it('works with a zero-value coin', async () => {
-      const f = await setup();
-      const { id } = await f.submitted();
-      await f.poster().call('approve', id);
-      await f.contributor().call('collect', id, freshCoin(0n));
-      expect(f.paid(CONTRIBUTOR_PK, REWARD)).toHaveLength(1);
-    });
   });
 
   describe('4. arbiter', () => {
@@ -308,7 +296,7 @@ describe('reviewed work (in memory)', () => {
       await expectRejects(() => f.contributor().call('overturn', id), 'Only the arbiter can overturn');
       await f.arbiter().call('overturn', id);
       expect(f.work(id).status).toEqual(Status.APPROVED);
-      await f.contributor().call('collect', id, freshCoin(0n));
+      await f.contributor().call('collect', id, CONTRIBUTOR);
       expect(f.paid(CONTRIBUTOR_PK, REWARD)).toHaveLength(1);
     });
 
@@ -335,10 +323,10 @@ describe('reviewed work (in memory)', () => {
     it('pays the poster back after the final deadline when nobody delivered', async () => {
       const f = await setup();
       const { id } = await f.post({ deadline: nowSec() + 3n });
-      await expectRejects(() => f.poster().call('refund', id, freshCoin(0n)), 'Deadline has not passed');
+      await expectRejects(() => f.poster().call('refund', id), 'Deadline has not passed');
       await sleep(7);
-      await expectRejects(() => f.other().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
-      await f.poster().call('refund', id, freshCoin(0n));
+      // Anyone can send it; the money still goes to the poster.
+      await f.other().call('refund', id);
       expect(f.work(id).status).toEqual(Status.REFUNDED);
       expect(f.paid(POSTER_PK, REWARD)).toHaveLength(1);
     });
@@ -349,23 +337,54 @@ describe('reviewed work (in memory)', () => {
       const s = await setup();
       const b = await s.submitted({ deliveryWindow: 6n, reviewWindow: 30n, deadline: nowSec() + 7n });
       await sleep(8);
-      await f.poster().call('refund', a.id, freshCoin(0n));
+      await f.poster().call('refund', a.id);
       expect(f.work(a.id).status).toEqual(Status.REFUNDED);
-      await expectRejects(() => s.poster().call('refund', b.id, freshCoin(0n)), 'Still collectable');
+      await expectRejects(() => s.poster().call('refund', b.id), 'Still collectable');
       // The submitted work can still be approved and collected after the deadline.
       await s.poster().call('approve', b.id);
-      await s.contributor().call('collect', b.id, freshCoin(0n));
+      await s.contributor().call('collect', b.id, CONTRIBUTOR);
       expect(s.paid(CONTRIBUTOR_PK, REWARD)).toHaveLength(1);
     });
   });
 
+  describe('one balance for every reward', () => {
+    it('a payment only ever uses its own reward, and only once', async () => {
+      const f = await setup();
+      const a = await f.submitted();
+      const b = await f.post({}, 40n);
+      const c = await f.post({ deadline: nowSec() + 1000n }, 999n);
+      expect(f.sim.night()).toEqual({ taken: 999n, paid: [] });
+      await f.poster().call('approve', a.id);
+      expect(f.sim.night()).toEqual({ taken: 0n, paid: [] });
+      await f.contributor().call('collect', a.id, CONTRIBUTOR);
+      expect(f.sim.night().paid).toEqual([{ to: CONTRIBUTOR_PK, amount: REWARD }]);
+      f.sim.time = nowSec() + 500n; // past every window of a and b
+      await expectRejects(() => f.other().call('refund', a.id), 'Not refundable');
+      await expectRejects(() => f.contributor().call('collect', a.id, CONTRIBUTOR), 'Not approved');
+      await f.other().call('refund', b.id);
+      expect(f.sim.night().paid).toEqual([{ to: POSTER_PK, amount: 40n }]);
+      await expectRejects(() => f.other().call('refund', b.id), 'Not refundable');
+      await expectRejects(() => f.contributor().call('collect', b.id, CONTRIBUTOR), 'Only the contributor can collect');
+      await expectRejects(() => f.other().call('refund', c.id), 'Deadline has not passed');
+    });
+
+    it('an accepted contributor can pick any wallet to be paid to', async () => {
+      const f = await setup();
+      const { id } = await f.submitted();
+      await f.poster().call('approve', id);
+      const to = hex(rand32());
+      await f.contributor().call('collect', id, walletOf(to));
+      expect(f.sim.night().paid).toEqual([{ to, amount: REWARD }]);
+    });
+  });
+
   describe('6. what the template adds', () => {
-    it('lists the title, question, reward and post time, and derives the ID from the salt', async () => {
+    it('lists the title, question and post time, and derives the ID from the salt', async () => {
       const f = await setup();
       const postedAt = nowSec() - 60n;
       const { id, salt } = await f.post({}, REWARD, postedAt);
       const listing = f.sim.ledger().listings.lookup(id);
-      expect(listing).toEqual({ title: TITLE, details: DETAILS, reward: REWARD, postedAt });
+      expect(listing).toEqual({ title: TITLE, details: DETAILS, postedAt });
       // Someone copying the salt gets a different ID under their own secret.
       expect(hex(pureCircuits.bountyIdFor(salt, f.otherSk))).not.toEqual(hex(id));
       await expectRejects(() => f.post({}, REWARD, nowSec() - 900n), 'Post time is too old');
@@ -464,12 +483,11 @@ describe('reviewed work (in memory)', () => {
       const f = await setup({ collect: 3n });
       const { id } = await f.submitted({ reviewWindow: 6n });
       await f.poster().call('approve', id);
-      await expectRejects(() => f.poster().call('refund', id, freshCoin(0n)), 'Still collectable');
+      await expectRejects(() => f.poster().call('refund', id), 'Still collectable');
       // review-by (6 s) plus collect-by (3 s) has to pass.
       await sleep(10);
-      await expectRejects(() => f.contributor().call('collect', id, freshCoin(0n)), 'Past the collect-by time');
-      await expectRejects(() => f.other().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
-      await f.poster().call('refund', id, freshCoin(0n));
+      await expectRejects(() => f.contributor().call('collect', id, CONTRIBUTOR), 'Past the collect-by time');
+      await f.other().call('refund', id);
       expect(f.work(id).status).toEqual(Status.REFUNDED);
       expect(f.paid(POSTER_PK, REWARD)).toHaveLength(1);
     });
@@ -482,13 +500,13 @@ describe('reviewed work (in memory)', () => {
       const b = await f.submitted({ reviewWindow: 6n });
       await sleep(7);
       // Past review-by, inside collect-by: silence pays, and the poster can't take it back.
-      await expectRejects(() => f.poster().call('refund', a.id, freshCoin(0n)), 'Still collectable');
-      await f.contributor().call('collect', a.id, freshCoin(0n));
+      await expectRejects(() => f.poster().call('refund', a.id), 'Still collectable');
+      await f.contributor().call('collect', a.id, CONTRIBUTOR);
       expect(f.work(a.id).status).toEqual(Status.PAID);
       // Past b's review-by (6 s) plus collect-by (8 s).
       await sleep(Math.max(0, Number(f.work(b.id).until + 9n - nowSec())));
-      await expectRejects(() => f.contributor().call('collect', b.id, freshCoin(0n)), 'Past the collect-by time');
-      await f.poster().call('refund', b.id, freshCoin(0n));
+      await expectRejects(() => f.contributor().call('collect', b.id, CONTRIBUTOR), 'Past the collect-by time');
+      await f.poster().call('refund', b.id);
       expect(f.work(b.id).status).toEqual(Status.REFUNDED);
     });
   });
@@ -509,18 +527,16 @@ describe('reviewed work (in memory)', () => {
   });
 
   describe('privacy (in memory)', () => {
-    it('keeps every secret, the submission and the contributor coin out of public state', async () => {
+    it('keeps every secret and the submission out of public state', async () => {
       const f = await setup();
       const { id } = await f.submitted({ hasArbiter: true, arbiter: pureCircuits.arbiterId(f.arbiterSk) });
       await f.poster().call('approve', id);
-      const stake = freshCoin(STAKE);
-      await f.contributor().call('collect', id, stake);
+      await f.contributor().call('collect', id, CONTRIBUTOR);
       const secrets: Record<string, Uint8Array> = {
         posterSk: f.posterSk,
         contributorSk: f.contributorSk,
         arbiterSk: f.arbiterSk,
         posterKey: fieldBytes(f.posterKey),
-        stakeNonce: stake.nonce,
       };
       f.link.forEach((m, i) => (secrets[`link[${i}]`] = fieldBytes(m)));
       assertNotInPublicState(f.sim.ledger(), secrets);

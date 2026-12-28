@@ -2,53 +2,34 @@
 // step in the Node test (examples/private-bounties/src/test/bounty_preimage.test.ts);
 // the only difference is where `providers` came from.
 //
-//  1. **Coin arguments.** The DApp Connector can't list a wallet's coins, and
-//     doesn't need to: a `ShieldedCoinInfo` that a circuit receives describes
-//     the output the transaction creates for the contract, so a fresh coin
-//     (random nonce) works, and the wallet funds it while balancing. The
-//     poster's reward is funded that way. The solver's coin is worth zero
-//     (spike Q12), so the wallet adds nothing but fees.
-//  2. **Who gets the payout.** `submit` and `refund` pay `ownPublicKey()`, the
-//     caller's coin key. midnight-js encrypts an output to the wallet's own
-//     coin key with the wallet's own encryption key, so the wallet finds it.
+//  1. **Rewards are NIGHT.** `postBounty` takes the reward from the wallet that
+//     signs the post: the contract asks to receive the amount, and the wallet
+//     adds the NIGHT while balancing. Amounts are in STAR, 10^6 to a NIGHT.
+//  2. **Who gets paid.** The poster names the wallet a refund goes back to, and
+//     the solver names the wallet the reward goes to. Both are the connected
+//     wallet's own address here (`walletUserAddress`), and both are public.
 //  3. **Answers in private state.** The `answer` witness reads private state,
 //     so `submitAnswer` writes the answer there just before the call and
 //     clears it right after (audit S3), whether the call succeeded or not.
 //
-// Two contracts: the UI was generated for bounty_preimage (`./contract`, the
-// template's providers). The test token is wired here, with its own
-// CompiledContract and its own providers bundle from
-// `useMidnightProviders().providersFor(TOKEN_ZK_ASSETS_PATH)`.
-//
 // Seed file: generated once by `yarn new:ui` from contract-info.json, then
 // yours to edit. The drift check ignores it.
-import {
-  deployContract,
-  findDeployedContract,
-  submitCallTx,
-  type FoundContract,
-} from "@midnightntwrk/midnight-js-contracts";
-import { CompiledContract } from "@midnightntwrk/midnight-js-protocol/v9/compact-js";
+import { findDeployedContract, type FoundContract } from "@midnightntwrk/midnight-js-contracts";
 import {
   CompactTypeBytes,
   CompactTypeVector,
-  encodeCoinPublicKey,
   encodeContractAddress,
-  encodeRawTokenType,
-  encodeShieldedCoinInfo,
   persistentHash,
-  rawTokenType,
   type ContractAddress,
 } from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
-import { createShieldedCoinInfo } from "@midnightntwrk/midnight-js-protocol/v9";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
-import { map, type Observable } from "rxjs";
-import { Contract as TestTokenContractClass } from "../../../contract/managed/test_token/contract/index.js";
+import { defer, map, switchMap, type Observable } from "rxjs";
 import { Contract as PrivateBounties, Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";
 import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
-import { retryRefused } from "../../../contract/retry.js";
-import { NO_ANSWER, witnesses } from "../../../contract/witnesses.js";
+import { boundedWait, retryRefused, SETTLED } from "../../../contract/retry.js";
+import { landedLate, withRoom } from "../../../contract/room.js";
+import { NO_ANSWER, NO_SIGNATURE, witnesses } from "../../../contract/witnesses.js";
 import {
   CompiledPrivateBountiesContract,
   createInitialPrivateState,
@@ -59,11 +40,13 @@ import {
   ledger,
   type Ledger,
 } from "./contract";
-import { contractStateData, type ContractProviders, type PrivateBountiesProviders } from "./providers";
+import type { UserAddressValue } from "@/lib/addresses";
+import { STAR_PER_NIGHT } from "@/lib/tokens";
+import { contractStateData, type PrivateBountiesProviders } from "./providers";
 
 export { Status, type Delivery };
 
-/** 32 bytes from the browser's CSPRNG: secret keys, seeds, bounty ids, mint nonces. */
+/** 32 bytes from the browser's CSPRNG: secret keys, seeds, salts. */
 export function randomBytes32(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(32));
 }
@@ -72,59 +55,6 @@ function pad32(label: string): Uint8Array {
   const out = new Uint8Array(32);
   out.set(new TextEncoder().encode(label));
   return out;
-}
-
-// --- the test token (second contract) ----------------------------------------
-
-/** Where copy-zk.mjs serves the token's keys and zkir. */
-export const TOKEN_ZK_ASSETS_PATH = "managed/test_token";
-
-/** Every provable token circuit, i.e. every key set served for it. */
-export type TokenCircuits = keyof TestTokenContractClass["provableCircuits"] & string;
-export type TokenProviders = ContractProviders<TokenCircuits>;
-
-/** Same construction as CompiledTestTokenContract in contract/index.ts. */
-export const CompiledTestTokenContract = CompiledContract.make("TestTokenContract", TestTokenContractClass).pipe(
-  CompiledContract.withVacantWitnesses,
-  CompiledContract.withCompiledFileAssets(TOKEN_ZK_ASSETS_PATH),
-);
-
-/** test_token.compact's domain separator: pad(32, "bounty:test-token"). */
-export const TOKEN_DOMAIN = pad32("bounty:test-token");
-
-/** Deploy a test token. Anyone can mint it; it carries no value. */
-export async function deployTestToken(providers: TokenProviders): Promise<ContractAddress> {
-  const deployed = await deployContract(providers, { compiledContract: CompiledTestTokenContract });
-  return deployed.deployTxData.public.contractAddress;
-}
-
-/**
- * The token's color: `tokenType(domain, tokenAddress)`, computed off chain as
- * in the Node test. Hex is how wallets key their balances; bytes are what the
- * bounty contract's constructor takes.
- */
-export function tokenColor(tokenAddress: ContractAddress): { hex: string; bytes: Uint8Array } {
-  const hex = rawTokenType(TOKEN_DOMAIN, tokenAddress);
-  return { hex, bytes: encodeRawTokenType(hex) };
-}
-
-/**
- * Mint `amount` test tokens to the connected wallet. The nonce is fresh: the
- * same nonce would mint the same coin again. No encryption-key mapping is
- * needed for the wallet's own coin key (midnight-js adds it).
- */
-export async function mintTestTokens(providers: TokenProviders, tokenAddress: ContractAddress, amount: bigint) {
-  return submitCallTx(providers, {
-    compiledContract: CompiledTestTokenContract,
-    contractAddress: tokenAddress,
-    circuitId: "mint",
-    args: [amount, randomBytes32(), { bytes: encodeCoinPublicKey(providers.walletProvider.getCoinPublicKey()) }],
-  });
-}
-
-/** A fresh coin of `value`, in circuit-argument form (random nonce). */
-export function freshCoin(colorHex: string, value: bigint) {
-  return encodeShieldedCoinInfo(createShieldedCoinInfo(colorHex, value));
 }
 
 // --- the bounty contract (the UI's own) ----------------------------------------
@@ -142,48 +72,73 @@ export function newPrivateState(): PrivateBountiesPrivateState {
 }
 
 /**
- * The deploy-time minimums this UI deploys with: a reward of at least 10, and
+ * The deploy-time minimums this UI deploys with: a reward of at least 10 NIGHT, and
  * a bounty open for at least 30 minutes. Together they make spam posts lock up
  * capital for a while (second audit, L1).
  */
-export const MIN_REWARD = 10n;
+export const MIN_REWARD = 10n * STAR_PER_NIGHT;
 export const MIN_WINDOW = 30n * 60n;
 /**
  * How long an answer must have been committed to before it can be submitted.
- * It has to be longer than a submission normally takes to land, or a poster who
- * reads the answer in the pending transaction could still get in first.
+ * A poster can read the answer in the pending submission, and may try to stop
+ * that submission from landing. It leaves room in its cost limit against that
+ * (contract/room.ts), and this delay is the second line: time to notice, and to
+ * prove, approve and land it again, before their copy is usable.
  */
-export const COMMIT_DELAY = 120n;
+export const COMMIT_DELAY = 600n;
 
 const TEMPLATE: Template<Ledger> = {
   contract: new PrivateBounties(witnesses),
   ledger,
-  args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+  args: (s) => [s.minReward, s.minWindow, s.commitDelay],
 };
 
-/** Refuses a board whose commit delay is too short to protect a solver. */
-export function assertCommitDelay(state: { commitDelay: bigint }): void {
-  if (state.commitDelay < COMMIT_DELAY) {
-    throw new Error("This board's commit delay is too short: its posters could take your answer without paying.");
+/**
+ * Why a board's commit delay is too short to protect a solver, or null. Such a
+ * board can still be opened, for a refund or to read an answer, but nothing
+ * new is posted or solved on it.
+ */
+export function commitDelayError(state: { commitDelay: bigint }): string | null {
+  return state.commitDelay < COMMIT_DELAY ? "This board's commit delay is too short to protect solvers, so it only takes refunds now" : null;
+}
+
+/** The calls someone could gain from stopping, or can stop by accident. */
+export const ROOMY = ["commit", "submit"] as const;
+
+/**
+ * Clears an answer left in private state by a page that was closed in the
+ * middle of a submission. Only `submit` reads it, which writes its own first.
+ */
+export async function clearLeftovers(
+  store: { get(id: typeof PRIVATE_STATE_ID): Promise<PrivateBountiesPrivateState | null>; set(id: typeof PRIVATE_STATE_ID, s: PrivateBountiesPrivateState): Promise<void> },
+  stored: PrivateBountiesPrivateState,
+): Promise<void> {
+  if (stored.answer?.some((x) => x !== 0n) || (stored.signature && stored.signature.response !== 0n)) {
+    await store.set(PRIVATE_STATE_ID, { ...stored, answer: NO_ANSWER, signature: NO_SIGNATURE });
   }
 }
 
-/** Deploy a bounty contract whose rewards are paid in the token of `colorBytes`. */
+/** Deploy a bounty contract. Its rewards are held and paid in NIGHT. */
 export async function deployPrivateBounties(
-  providers: PrivateBountiesProviders,
-  colorBytes: Uint8Array,
+  given: PrivateBountiesProviders,
 ): Promise<{ contract: PrivateBountiesContract; address: ContractAddress }> {
+  const providers = { ...given, publicDataProvider: boundedWait(given.publicDataProvider) };
   const deployed: PrivateBountiesContract = await deployImmutable(providers, {
     compiledContract: CompiledPrivateBountiesContract,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
-    args: [colorBytes, MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
+    args: [MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
   });
-  return {
-    contract: deployed,
-    address: deployed.deployTxData.public.contractAddress,
-  };
+  const address = deployed.deployTxData.public.contractAddress;
+  return { contract: roomy(deployed, providers, address), address };
 }
+
+const roomy = (found: PrivateBountiesContract, providers: PrivateBountiesProviders, contractAddress: ContractAddress) =>
+  withRoom(found, providers, { compiledContract: CompiledPrivateBountiesContract, contractAddress, privateStateId: PRIVATE_STATE_ID }, ROOMY);
+
+/** Throws unless the contract is one this app deploys. Needs only an indexer, so it also runs for a board being browsed. */
+export const checkBoard = (providers: Pick<PrivateBountiesProviders, "publicDataProvider">, address: ContractAddress) =>
+  assertSafeBoard(providers, CompiledPrivateBountiesContract, address, TEMPLATE);
 
 /**
  * Attach to an existing deployment by address. findDeployedContract fetches
@@ -196,24 +151,29 @@ export async function deployPrivateBounties(
  * persistent store) and only create a new one otherwise.
  */
 export async function joinPrivateBounties(
-  providers: PrivateBountiesProviders,
+  given: PrivateBountiesProviders,
   address: ContractAddress,
 ): Promise<PrivateBountiesContract> {
-  assertCommitDelay(await assertSafeBoard(providers, CompiledPrivateBountiesContract, address, TEMPLATE));
-  const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
+  const providers = { ...given, publicDataProvider: boundedWait(given.publicDataProvider) };
+  await checkBoard(providers, address);
+  const store = providers.privateStateProvider.forContract(address);
+  const stored = await store.get(PRIVATE_STATE_ID);
   if (stored !== null) {
-    return findDeployedContract(providers, {
+    await clearLeftovers(store, stored);
+    const found = await findDeployedContract(providers, {
       compiledContract: CompiledPrivateBountiesContract,
       contractAddress: address,
       privateStateId: PRIVATE_STATE_ID,
     });
+    return roomy(found, providers, address);
   }
-  return findDeployedContract(providers, {
+  const found = await findDeployedContract(providers, {
     compiledContract: CompiledPrivateBountiesContract,
     contractAddress: address,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
   });
+  return roomy(found, providers, address);
 }
 
 /** This browser's private state for the contract at `address`, if any. */
@@ -241,7 +201,7 @@ async function writePrivateState(
 export type CircuitArgs<K extends keyof Contract["provableCircuits"]> =
   Parameters<Contract["provableCircuits"][K]> extends [unknown, ...infer A] ? A : never;
 
-/** Circuit `postBounty(id, reward, posterPk, target, deadline, title, details, postedAt)`. */
+/** Circuit `postBounty(salt, reward, refundTo, posterPk, target, deadline, title, details, postedAt)`. */
 export async function postBounty(
   contract: PrivateBountiesContract,
   ...args: CircuitArgs<"postBounty">
@@ -249,7 +209,7 @@ export async function postBounty(
   return contract.callTx.postBounty(...args);
 }
 
-/** Circuit `submit(id, stake, usableAt)`. The answer must have been committed to first (`commitTo`). */
+/** Circuit `submit(id, to, usableAt)`. The answer must have been committed to first (`commitTo`). */
 export async function submit(
   contract: PrivateBountiesContract,
   ...args: CircuitArgs<"submit">
@@ -257,7 +217,7 @@ export async function submit(
   return contract.callTx.submit(...args);
 }
 
-/** Circuit `refund(id, stake)`. Pass a fresh coin; it may be worth zero. */
+/** Circuit `refund(id)`. Anyone can send it; the NIGHT only goes back to the bounty's `refundTo`. */
 export async function refund(
   contract: PrivateBountiesContract,
   ...args: CircuitArgs<"refund">
@@ -301,8 +261,8 @@ export function postTime(nowMs: number = Date.now()): bigint {
 export function postError(state: Ledger, reward: bigint, deadline: bigint, postedAt: bigint): string | null {
   if (deadline < postedAt + state.minWindow) return "Deadline is too soon";
   if (deadline > postedAt + MAX_OPEN) return "Deadline is too far away";
-  if (reward <= 0n) return "Reward has no value";
   if (reward < state.minReward) return "Reward is below the minimum";
+  if (reward <= 0n) return "Reward has no value";
   return null;
 }
 
@@ -316,16 +276,31 @@ export interface NewBounty {
   /** Public: the question the answer must solve. */
   details: string;
   answer: string;
+  /** In STAR. */
   reward: bigint;
+  /** The wallet a refund goes back to: the poster's own. Public. */
+  refundTo: UserAddressValue;
   deadline: bigint;
   /** Defaults to `postTime()`. */
   postedAt?: bigint;
-  colorHex: string;
+  /**
+   * 32 random bytes that decide the bounty's ID. Keep the same ones for every
+   * try at one post: the contract takes an ID once, so only one of them can
+   * lock a reward. Fresh ones by default.
+   */
+  salt?: Uint8Array;
+}
+
+/** Explains the contract refusing an ID that an earlier try at the same post took. */
+export function alreadyPosted(err: unknown): never {
+  if (err instanceof Error && /already exists/.test(err.message)) {
+    throw new Error("An earlier try at this post landed after all, so it's on the board and its reward is locked once. To post another, reload the page.", { cause: err });
+  }
+  throw err;
 }
 
 /**
- * Post a bounty: escrow a fresh reward coin (the wallet funds it from the
- * tokens it holds), publish the answer's hash, and the poster's encryption
+ * Post a bounty: lock the reward (NIGHT from the connected wallet), publish the answer's hash, and the poster's encryption
  * key for this bounty. The answer itself is never stored or sent.
  */
 export async function postNewBounty(
@@ -341,27 +316,34 @@ export async function postNewBounty(
   const answer = encodeAnswer(input.answer);
   // The ID comes from a fresh salt and the poster's secret, so a pending post
   // can't be front-run with its own ID (second audit, L3).
-  const salt = randomBytes32();
+  const salt = input.salt ?? randomBytes32();
   const id = pureCircuits.bountyIdFor(salt, ps.sk);
   const key = await posterKeyFor(ps.posterSeed, address, id);
   const tx = await postBounty(
     contract,
     salt,
-    freshCoin(input.colorHex, input.reward),
+    input.reward,
+    input.refundTo,
     pureCircuits.posterPublicKey(key),
     pureCircuits.answerHash(answer),
     input.deadline,
     input.title.trim(),
     input.details.trim(),
     input.postedAt ?? postTime(),
-  );
+  ).catch(alreadyPosted);
   return { id, tx };
 }
 
 /** How long a commitment gets to be proved, approved and landed before its delay starts to count. */
 export const COMMIT_LANDING = 300n;
-/** The least time to leave for a submission, which took up to 2.5 minutes to land (Q6). */
-const SUBMIT_LANDING = 300n;
+/**
+ * The least time to leave for a submission. One took up to 2.5 minutes to land
+ * (Q6), and this fits a few resends: with less, a single stopped try could run
+ * out the deadline (fifth audit, H1).
+ */
+export const SUBMIT_LANDING = 600n;
+/** How often to send a submission in all. Once it has been seen, stopping early only helps whoever is blocking it. */
+export const SUBMIT_TRIES = 6;
 /** Block time can run behind this browser's clock by about this much. */
 const CLOCK_LAG = 20n;
 
@@ -373,7 +355,9 @@ export function assertTimeToSubmit(deadline: bigint, at: bigint = clockSeconds()
   if (at + SUBMIT_LANDING > deadline) throw new Error("There isn't enough time left before the deadline to submit safely.");
 }
 
-const clockSeconds = () => BigInt(Math.floor(Date.now() / 1000));
+export const PAST_DEADLINE = "The deadline passed before your answer could land.";
+
+export const clockSeconds = () => BigInt(Math.floor(Date.now() / 1000));
 
 /**
  * The solver's first step: commit to an answer, then wait until it can be
@@ -389,6 +373,7 @@ export async function commitTo(
   deadline: bigint,
   commit: (digest: bigint, usableAt: bigint) => Promise<unknown>,
   onWait?: (usableAt: bigint) => void,
+  onAgain?: () => void,
 ): Promise<bigint> {
   let usableAt = clockSeconds() + state.commitDelay + COMMIT_LANDING;
   let made = false;
@@ -406,7 +391,7 @@ export async function commitTo(
       checkTime(at);
       await commit(digest, at);
       return at;
-    });
+    }, { onAgain });
   }
   const ready = usableAt + CLOCK_LAG;
   const wait = ready - clockSeconds();
@@ -422,8 +407,8 @@ export async function commitTo(
 /**
  * Solve a bounty, in two transactions: commit to the answer, wait out the
  * board's delay, then submit. The second one checks the answer, stores it
- * encrypted to the poster, and pays the reward to this wallet. The solver's
- * coin is worth zero, so they need no reward tokens, only DUST for fees.
+ * encrypted to the poster, and pays the reward to `to`, the solver's wallet.
+ * They need no NIGHT to spend, only DUST for fees.
  */
 export async function submitAnswer(
   contract: PrivateBountiesContract,
@@ -431,8 +416,10 @@ export async function submitAnswer(
   address: ContractAddress,
   id: Uint8Array,
   answerText: string,
-  colorHex: string,
+  to: UserAddressValue,
   onWait?: (usableAt: bigint) => void,
+  /** Called before each resend. */
+  onAgain?: () => void,
 ) {
   const answer = encodeAnswer(answerText);
   const base = await readPrivateState(providers, address);
@@ -440,12 +427,16 @@ export async function submitAnswer(
   const read = await providers.publicDataProvider.queryContractState(address);
   if (read === null) throw new Error("The indexer has no state for this contract.");
   const state = ledger(contractStateData(read));
+  const old = commitDelayError(state);
+  if (old) throw new Error(old);
+  const { deadline } = state.bounties.lookup(id);
   const usableAt = await commitTo(
     state,
     pureCircuits.commitmentFor(id, base.sk, answer),
-    state.bounties.lookup(id).deadline,
+    deadline,
     (digest, at) => contract.callTx.commit(digest, at),
     onWait,
+    onAgain,
   );
   // Read again: a backup may have been restored during the wait, and writing the
   // old copy back would lose its keys.
@@ -453,7 +444,16 @@ export async function submitAnswer(
   if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
   await writePrivateState(providers, address, { ...now, answer });
   try {
-    return await submit(contract, id, freshCoin(colorHex, 0n), usableAt);
+    return await retryRefused(() => submit(contract, id, to, usableAt), {
+      tries: SUBMIT_TRIES,
+      onAgain,
+      landed: () => landedLate(contract, "submit", id),
+      closed: async () => {
+        if (clockSeconds() >= deadline) return PAST_DEADLINE;
+        const latest = await providers.publicDataProvider.queryContractState(address);
+        return latest !== null && ledger(contractStateData(latest)).bounties.lookup(id).status !== Status.OPEN ? SETTLED : null;
+      },
+    });
   } finally {
     await writePrivateState(providers, address, { ...now, answer: NO_ANSWER });
   }
@@ -482,13 +482,16 @@ export async function readAnswer(
  * over its websocket, and the compiler-generated `ledger()` decodes it.
  */
 export function ledger$(
-  providers: PrivateBountiesProviders,
+  providers: Pick<PrivateBountiesProviders, "publicDataProvider">,
   address: ContractAddress,
 ): Observable<Ledger> {
   return providers.publicDataProvider
     .contractStateObservable(address, { type: "latest" })
     .pipe(map(({ value }) => ledger(contractStateData(value))));
 }
+
+/** `stream`, once `check` has passed. For a board that's only browsed, which no join has checked. */
+export const checkedFirst = <T>(check: () => Promise<unknown>, stream: () => Observable<T>): Observable<T> => defer(check).pipe(switchMap(stream));
 
 // --- pure helpers (tested against the circuits) ---------------------------------
 
@@ -549,8 +552,10 @@ export interface BountyView {
   /** When it was posted, in seconds since the Unix epoch, to within 15 minutes. */
   postedAt: bigint | null;
   target: bigint;
-  /** The reward as posted, kept after it's paid out or refunded. */
-  reward: bigint | null;
+  /** The reward in STAR, kept after it's paid out or refunded. */
+  reward: bigint;
+  /** The wallet a refund goes back to, 32 bytes. */
+  refundTo: Uint8Array;
   /** Posted from this browser's identity secret. */
   mine: boolean;
 }
@@ -573,7 +578,8 @@ export function bountyViews(
       deadline: b.deadline,
       postedAt: listing?.postedAt ?? null,
       target: b.target,
-      reward: listing?.reward ?? (state.escrows.member(id) ? state.escrows.lookup(id).value : null),
+      reward: b.reward,
+      refundTo: b.refundTo.bytes,
       mine: ps !== null && sameBytes(posterPseudonym(address, id, ps.sk), b.poster),
     });
   }
@@ -601,10 +607,7 @@ export function actionError(
     return state.deliveries.member(view.id) ? null : "Nothing delivered yet";
   }
   if (view.status !== Status.OPEN) return "Bounty is closed";
-  if (action === "refund") {
-    if (!view.mine) return "Only the poster can refund";
-    return now < view.deadline ? "Deadline has not passed" : null;
-  }
+  if (action === "refund") return now < view.deadline ? "Deadline has not passed" : null;
   if (now >= view.deadline) return "Deadline has passed";
   let answer: bigint[];
   try {
@@ -615,7 +618,13 @@ export function actionError(
   return pureCircuits.checkAnswer(answer, view.target) ? null : "Wrong answer";
 }
 
-/** A token amount typed by the user: a positive whole number below 2^64, or null. */
+/** NIGHT typed by the user, a whole number, in STAR; or null. */
+export function parseNight(text: string): bigint | null {
+  const n = parseAmount(text);
+  return n === null ? null : n * STAR_PER_NIGHT;
+}
+
+/** A number typed by the user: a positive whole number below 2^64, or null. */
 export function parseAmount(text: string): bigint | null {
   if (!/^\d+$/.test(text.trim())) return null;
   const v = BigInt(text.trim());

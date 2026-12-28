@@ -1,12 +1,11 @@
 // A factor or signed-record bounty. The page around the answer is the same as
 // the preimage one; what differs is the answer (two factors, or a signed
 // record file) and what the poster reads back.
-import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useState, type ReactNode } from "react";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { Status } from "@/midnight/private-bounties-api";
 import { statusOf } from "~/lib/board";
-import { ago, amount, dateTime, short, span } from "~/lib/format";
+import { ago, amount, dateTime, night, short, span } from "~/lib/format";
 import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import {
   factorAnswer,
@@ -25,14 +24,21 @@ import {
 } from "~/midnight/verified-api";
 import { href } from "~/router";
 import { useTx } from "~/tx";
-import { OtherToken } from "~/components/other-token";
+import { Address, Paid, Refund, usePayout } from "~/components/money";
 import { useSession, type TemplateSession } from "~/session";
+import { useDraftField } from "~/lib/drafts";
+import { answerProgress } from "~/lib/progress";
+import { Cost } from "~/components/cost";
+import { ProgressLine } from "~/components/progress";
+import { Remind } from "~/components/remind";
+import { HalfDone, useHalfDone } from "~/components/half-done";
 import { Countdown } from "~/components/countdown";
 import { Amount, Button, Chip, CopyButton, cx, Dot, Facts, Field, Input, Panel, StatusText, Visibility, Prose } from "~/components/ui";
 import { WalletGate } from "~/components/wallet-gate";
 
 export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
-  const { now, hidden } = useSession();
+  const { now, hidden, addressText, read, solvedHere } = useSession();
+  const half = useHalfDone(v.idHex);
   const title = cleanTitle(v.title) || "Untitled";
   const rule = v.rule;
   const names = rule ? fieldNames(rule.schema) : null;
@@ -58,7 +64,7 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
               <p className="m-0 text-[13px] text-warn">This listing had hidden characters (text direction or zero-width marks), removed here.</p>
             )}
           </header>
-          {slot.state && <OtherToken color={slot.state.rewardColor} />}
+          <ProgressLine p={answerProgress({ ...v, read: read.set.has(v.idHex), readyAt: half.at === null || solvedHere.set.has(v.idHex) ? null : half.at + 20n, oneStep: v.template === "signed" }, now)} />
           <Panel tone="navy" className="flex flex-col gap-2 px-5 py-4">
             <span className="text-[13px] font-medium text-muted">What the proof checks</span>
             {v.template === "factor" ? (
@@ -79,7 +85,7 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
             <Facts
               rows={[
                 ["Status", <StatusText {...statusOf(v, now)} />],
-                ["Reward", <Amount value={v.reward !== null ? amount(v.reward) : "–"} />],
+                ["Reward", <Amount value={night(v.reward)} />],
                 [
                   v.status === Status.OPEN ? (now < v.deadline ? "Ends" : "Ended") : "Deadline",
                   <span className="flex flex-col items-end">
@@ -88,8 +94,8 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
                   </span>,
                 ],
                 ...((v.postedAt !== null ? [["Posted", ago(v.postedAt, now)]] : []) as [ReactNode, ReactNode][]),
-                ["Template", TEMPLATES[v.template].name],
-                ["Poster", v.mine ? "You" : "Anonymous"],
+                ["Kind", TEMPLATES[v.template].name],
+                ["Refunds go to", v.mine ? "You" : <Address tight text={addressText(v.refundTo)} />],
                 [
                   "Bounty ID",
                   <span className="inline-flex items-center gap-1 font-mono text-[13px] whitespace-nowrap">
@@ -103,8 +109,8 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
           <section className="flex flex-col gap-3">
             <h2 className="m-0 text-[15px] font-semibold">When it's solved</h2>
             <Visibility
-              pub={v.template === "factor" ? "That it was solved and paid, and the factors as ciphertext" : "That it was solved and paid, and the record as ciphertext"}
-              priv={v.template === "factor" ? "The factors (only the poster can decrypt them), who solved it, and where the reward lands" : "The whole record (only the poster can decrypt it), who submitted it, and where the reward lands"}
+              pub={v.template === "factor" ? "That it was solved, the solver's wallet address, the amount, and the factors as ciphertext" : "That it was solved, the solver's wallet address, the amount, and the record as ciphertext"}
+              priv={v.template === "factor" ? "The factors. Only the poster can decrypt them" : "The whole record. Only the poster can decrypt it"}
             />
           </section>
           {!v.mine && (
@@ -119,20 +125,34 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
 }
 
 function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
-  const { now, run, deployment, solvedHere } = useSession();
+  const { now, run, deployment, solvedHere, draft } = useSession();
+  const payout = usePayout();
   const { proving } = useMidnightProviders();
   const tx = useTx();
-  const [p, setP] = useState("");
-  const [q, setQ] = useState("");
+  const half = useHalfDone(v.idHex);
+  const d = draft(`solve:${v.idHex}`);
+  const [p, setP] = useDraftField(d, "p", "");
+  const [q, setQ] = useDraftField(d, "q", "");
   const [file, setFile] = useState<SignedRecord | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const title = cleanTitle(v.title) || "Untitled";
 
   if (solvedHere.set.has(v.idHex) && v.status === Status.SOLVED) {
-    return <Panel tone="ok" className="px-5 py-4 text-fg-2">You solved it. {v.reward !== null ? `${amount(v.reward)} TEST` : "The reward"} went to your shielded balance.</Panel>;
+    return (
+      <Paid title="You solved it" idHex={v.idHex} reward={v.reward}>
+        There's nothing to claim.
+      </Paid>
+    );
   }
   if (v.status !== Status.OPEN || now >= v.deadline) {
-    return <Panel className="px-5 py-4 text-muted">{v.status === Status.SOLVED ? "Someone already solved this one." : v.status === Status.REFUNDED ? "The poster took the reward back." : "The deadline has passed."}</Panel>;
+    return (
+      <>
+        <Panel className="px-5 py-4 text-muted">{v.status === Status.SOLVED ? "Someone already solved this one." : v.status === Status.REFUNDED ? "Nobody solved it, and the reward was refunded to the poster." : "The deadline has passed."}</Panel>
+        {v.status === Status.OPEN && slot.contract && (
+          <Refund reward={v.reward} refundTo={v.refundTo} mine={false} title={title} disabled={templateRefundError(v, now) !== null} onRefund={() => refundTemplate(slot.contract!, v)} />
+        )}
+      </>
+    );
   }
 
   let answer: bigint[] | null = null;
@@ -161,18 +181,24 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
   };
 
   const submit = async () => {
-    const colorHex = slot.state && toHex(slot.state.rewardColor);
-    if (!slot.contract || !slot.providers || !slot.address || !colorHex || !answer) return;
+    if (!slot.contract || !slot.providers || !slot.address || !answer) return;
     const a = answer;
-    const ok = await run("Submitting answer", title, () => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, colorHex, () => tx.report("waiting")), {
+    const ok = await run("Submitting answer", title, () => payout(v.idHex, (to) => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, to, (at) => {
+      half.mark(at);
+      tx.report("waiting", Number(at + 20n) * 1000);
+    }, () => tx.report("resending"))), {
       href: () => href({ name: "bounty", address: slot.address!, id: v.idHex }),
     });
-    if (ok) solvedHere.add(v.idHex);
+    if (ok) {
+      solvedHere.add(v.idHex);
+      d.clear();
+    }
   };
 
   return (
     <WalletGate doing="solve it">
     <section className="flex flex-col gap-3">
+      {half.at !== null && deployment.busy === null && <HalfDone at={half.at} now={now} answer={v.template === "signed" ? "Choose the same record again" : p && q ? "Your factors are still here. Check them" : "Enter the same factors again"} />}
       <h2 className="m-0 text-lg font-semibold">{v.template === "factor" ? "Your two factors" : "Your signed record"}</h2>
       {v.template === "factor" ? (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-4">
@@ -206,15 +232,17 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
               : err}
         </span>
         <Button disabled={err !== null || deployment.busy !== null || !slot.contract} busy={deployment.busy === "Submitting answer"} onClick={() => void submit()}>
-          Prove and submit
+          Submit answer
         </Button>
       </div>
       {proving.mode === "wallet" && <p className="m-0 text-sm text-warn">Your wallet is set to make the proof, so it sees your answer.</p>}
       <p className="m-0 text-sm text-faint">
-        Only the poster will be able to read it. Everyone else sees ciphertext, and nothing links it to you. Ends in{" "}
+        Only the poster will be able to read it. Everyone else sees ciphertext. If it's right, the {night(v.reward)} NIGHT goes to your wallet, in public. Ends in{" "}
         {span(v.deadline - now)}; a submit can take a few minutes to land.
-        {v.template === "factor" && " It takes two approvals in your wallet, a few minutes apart: you commit to your answer first, so the poster can't read it on its way in and claim the reward. Keep this tab open."}
+        {v.template === "factor" && " It takes two approvals in your wallet, about 15 minutes apart: you commit to your answer first, so nobody can copy it on its way in. Keep this tab open."}
       </p>
+      <p className="m-0 text-sm text-warn">The first right answer to land wins. If someone gets there before you, you've paid the fee for nothing.</p>
+      <Cost fee={v.template === "factor" ? "solve" : "submit"} />
     </section>
     </WalletGate>
   );
@@ -237,7 +265,7 @@ function RecordFacts({ record }: { record: bigint[] }) {
 }
 
 function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
-  const { now, run, deployment, read } = useSession();
+  const { now, read, addressText } = useSession();
   const [answer, setAnswer] = useState<bigint[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const title = cleanTitle(v.title) || "Untitled";
@@ -246,7 +274,7 @@ function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
     const decrypt = async () => {
       setFailed(null);
       if (!slot.ps?.posterSeed || !slot.state || !slot.address) {
-        setFailed("This browser's store has no key for this contract. Was it posted from another browser or wallet account?");
+        setFailed("This browser has no key for this board. Was it posted from another browser or wallet account?");
         return;
       }
       try {
@@ -262,11 +290,11 @@ function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
         {answer === null ? (
           <Panel className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
             <span className="text-sm text-muted">Someone solved it and was paid. What they sent is on chain, encrypted to you.</span>
-            <Button onClick={() => void decrypt()}>Decrypt here</Button>
+            <Button onClick={() => void decrypt()}>Open it</Button>
           </Panel>
         ) : v.template === "factor" ? (
           <Panel tone="navy" className="flex flex-col gap-2 px-5 py-4">
-            <span className="text-[13px] text-private">Decrypted in this browser. Only you can read it.</span>
+            <span className="text-[13px] text-private">Opened in this browser. Only you can read it.</span>
             <span className="font-mono text-lg break-all">
               {answer[0]!.toString()} × {answer[1]!.toString()}
             </span>
@@ -277,7 +305,7 @@ function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
           </Panel>
         ) : (
           <>
-            <span className="text-[13px] text-private">Decrypted in this browser. Only you can read it.</span>
+            <span className="text-[13px] text-private">Opened in this browser. Only you can read it.</span>
             <RecordFacts record={answer} />
           </>
         )}
@@ -285,31 +313,15 @@ function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
       </section>
     );
   }
-  if (v.status === Status.REFUNDED) return <Panel className="px-5 py-4 text-muted">You took the reward back after the deadline.</Panel>;
+  if (v.status === Status.REFUNDED) return <Panel className="px-5 py-4 text-muted">{night(v.reward)} NIGHT is back in the wallet you posted from. <Address text={addressText(v.refundTo)} /></Panel>;
   if (now < v.deadline) {
     return (
       <section className="flex flex-col gap-2">
         <h2 className="m-0 text-lg font-semibold">Waiting for answers</h2>
         <p className="m-0 text-muted">The reward is locked in the contract until someone solves it or the deadline passes, in {span(v.deadline - now)}.</p>
+        <Remind id={v.idHex} at={v.deadline} title={`Bounty ends: ${title}`} />
       </section>
     );
   }
-  const refundErr = templateRefundError(v, now);
-  return (
-    <section className="flex flex-col gap-3">
-      <h2 className="m-0 text-lg font-semibold">Nobody solved it before the deadline</h2>
-      <p className="m-0 text-muted">The reward is still held by the contract. Only you can take it back.</p>
-      <div>
-        <Button
-          size="lg"
-          disabled={refundErr !== null || deployment.busy !== null || !slot.contract || !slot.state}
-          busy={deployment.busy === "Claiming refund"}
-          onClick={() => void run("Claiming refund", title, () => refundTemplate(slot.contract!, v, toHex(slot.state!.rewardColor)))}
-        >
-          Refund {v.reward !== null ? `${amount(v.reward)} TEST` : ""}
-        </Button>
-      </div>
-    </section>
-  );
+  return <Refund reward={v.reward} refundTo={v.refundTo} mine title={title} disabled={templateRefundError(v, now) !== null || !slot.contract} onRefund={() => refundTemplate(slot.contract!, v)} />;
 }
-

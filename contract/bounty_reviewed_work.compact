@@ -12,7 +12,7 @@
 
 pragma language_version 0.29;
 import CompactStandardLibrary;
-import "escrow" prefix Escrow_;
+import "night_escrow" prefix Night_;
 import "deadline" prefix Deadline_;
 import "pseudonym" prefix Pseudonym_;
 import "ecdh" prefix Ecdh_;
@@ -33,6 +33,8 @@ export struct Terms {
 
 export struct Work {
   poster: Bytes<32>;        // per-bounty pseudonym
+  reward: Uint<128>;        // in STAR, held in the contract's NIGHT balance until PAID or REFUNDED
+  refundTo: UserAddress;    // the wallet a refund goes to, fixed when it's posted
   posterPk: JubjubPoint;    // submissions are encrypted to this key
   terms: Terms;
   status: Status;
@@ -49,11 +51,9 @@ export struct Delivery {
 export struct Listing {
   title: Opaque<"string">;
   details: Opaque<"string">; // for this template, what the work is
-  reward: Uint<128>;
   postedAt: Uint<64>;
 }
 
-export sealed ledger rewardColor: Bytes<32>;
 export sealed ledger minReward: Uint<128>;
 export sealed ledger minWindow: Uint<64>;
 // How far before `now + window` a window end may fall. It absorbs the time a
@@ -66,7 +66,6 @@ export sealed ledger slack: Uint<64>;
 export sealed ledger collectWindow: Uint<64>;
 export ledger works: Map<Bytes<32>, Work>;
 export ledger listings: Map<Bytes<32>, Listing>;
-export ledger escrows: Map<Bytes<32>, QualifiedShieldedCoinInfo>;
 // When a claim the poster gave notice on ends. Only read while work is ASSIGNED.
 export ledger notices: Map<Bytes<32>, Uint<64>>;
 export ledger submissions: Map<Bytes<32>, Delivery>;
@@ -76,9 +75,8 @@ witness localSecretKey(): Bytes<32>;
 witness answer(): Vector<4, Field>;
 witness ephemeralScalar(): Uint<248>;
 
-constructor(color: Bytes<32>, minimumReward: Uint<128>, minimumWindow: Uint<64>,
+constructor(minimumReward: Uint<128>, minimumWindow: Uint<64>,
             slackSecs: Uint<64>, collectSecs: Uint<64>) {
-  rewardColor = disclose(color);
   minReward = disclose(minimumReward);
   minWindow = disclose(minimumWindow);
   // A zero slack would reject every window end, and a zero collectWindow would
@@ -142,7 +140,7 @@ circuit me(domain: Bytes<32>, id: Bytes<32>): Bytes<32> {
 
 circuit setState(id: Bytes<32>, w: Work, status: Status, contributor: Bytes<32>, until: Uint<64>): [] {
   works.insert(id, Work {
-    poster: w.poster, posterPk: w.posterPk, terms: w.terms,
+    poster: w.poster, reward: w.reward, refundTo: w.refundTo, posterPk: w.posterPk, terms: w.terms,
     status: status, contributor: contributor, until: until
   });
 }
@@ -154,7 +152,8 @@ circuit load(id: Bytes<32>): Work {
 
 // ---- Circuits ----
 
-export circuit postWork(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: JubjubPoint, terms: Terms,
+export circuit postWork(salt: Bytes<32>, reward: Uint<128>, refundTo: UserAddress,
+                        posterPk: JubjubPoint, terms: Terms,
                         title: Opaque<"string">, details: Opaque<"string">, postedAt: Uint<64>): [] {
   const sk = localSecretKey();
   const workId = disclose(Pseudonym_bountyId(salt, sk));
@@ -173,12 +172,12 @@ export circuit postWork(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: Jub
   assertWindowLength(t.reviewWindow);
   assertWindowLength(t.appealWindow);
 
-  assert(disclose(reward.value) > 0, "Reward has no value");
-  assert(disclose(reward.value) >= minReward, "Reward is below the minimum");
-  Escrow_receiveFresh(reward, rewardColor);
-  escrows.insertCoin(workId, disclose(reward), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+  assert(disclose(reward) >= minReward, "Reward is below the minimum");
+  Night_take(reward);
   works.insert(workId, Work {
     poster: disclose(Pseudonym_derive(pad(32, "bounty:poster"), workId, sk)),
+    reward: disclose(reward),
+    refundTo: disclose(refundTo),
     posterPk: disclose(posterPk),
     terms: t,
     status: Status.OPEN,
@@ -186,8 +185,7 @@ export circuit postWork(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: Jub
     until: 0
   });
   listings.insert(workId, Listing {
-    title: disclose(title), details: disclose(details),
-    reward: disclose(reward.value), postedAt: disclose(postedAt)
+    title: disclose(title), details: disclose(details), postedAt: disclose(postedAt)
   });
 }
 
@@ -308,31 +306,27 @@ export circuit reopen(id: Bytes<32>): [] {
   setState(workId, w, Status.OPEN, default<Bytes<32>>, 0);
 }
 
-// The contributor's own fresh coin (it may be worth zero) is merged first, so
-// the payout can't be linked to them, as in the preimage template's submit.
-export circuit collect(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
+// Pays the contributor, to a wallet they choose. `to` is part of what they
+// prove, so nobody can redirect it.
+export circuit collect(id: Bytes<32>, to: UserAddress): [] {
   const workId = disclose(id);
   const w = load(workId);
   assert(w.contributor == me(pad(32, "bounty:contributor"), workId), "Only the contributor can collect");
   assert(w.status == Status.APPROVED || (w.status == Status.SUBMITTED && blockTimeGte(w.until)),
          "Not approved, and the review window is still open");
   assert(blockTimeLt((w.until + collectWindow) as Uint<64>), "Past the collect-by time");
-  const first = Escrow_receiveFresh(stake, rewardColor);
-  Escrow_payMerged(first, escrows.lookup(workId), ownPublicKey());
   setState(workId, w, Status.PAID, w.contributor, w.until);
-  escrows.remove(workId);
+  Night_pay(w.reward, to);
 }
 
-// The poster takes back a reward nobody earned: after the final deadline for
+// Sends back a reward nobody earned. Anyone can call it, but the money only
+// goes to the wallet saved when the work was posted. After the final deadline for
 // work that's open, ran out, or was rejected past its appeal window; or, for
 // approved or unreviewed submitted work, once its collect-by time has passed
 // with nobody collecting.
-// `stake` is merged first, as in `collect`, so the refund can't be linked to the
-// poster's wallet.
-export circuit refund(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
+export circuit refund(id: Bytes<32>): [] {
   const workId = disclose(id);
   const w = load(workId);
-  assert(w.poster == me(pad(32, "bounty:poster"), workId), "Only the poster can refund");
   const delivered = w.status == Status.SUBMITTED || w.status == Status.APPROVED;
   if (delivered) {
     assert(blockTimeGte((w.until + collectWindow) as Uint<64>), "Still collectable");
@@ -341,8 +335,6 @@ export circuit refund(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
     assert(w.status == Status.OPEN || w.status == Status.ASSIGNED ||
            (w.status == Status.REJECTED && blockTimeGte(w.until)), "Not refundable");
   }
-  const first = Escrow_receiveFresh(stake, rewardColor);
-  Escrow_payMerged(first, escrows.lookup(workId), ownPublicKey());
   setState(workId, w, Status.REFUNDED, w.contributor, w.until);
-  escrows.remove(workId);
+  Night_pay(w.reward, w.refundTo);
 }

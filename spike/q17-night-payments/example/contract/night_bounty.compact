@@ -1,0 +1,93 @@
+// Spike Q17: bounties paid in NIGHT from the connected wallet, with no token of
+// our own. Only the money paths are here. The answer's encryption, the solver's
+// commit step and the review windows are left out, because they don't change.
+pragma language_version 0.29;
+import CompactStandardLibrary;
+import "night_escrow" prefix Night_;
+
+export enum Status { OPEN, APPROVED, PAID, REFUNDED }
+
+export struct Bounty {
+  reward: Uint<128>;      // in STAR
+  refundTo: UserAddress;  // the poster's wallet, fixed when it's posted
+  deadline: Uint<64>;
+  poster: Bytes<32>;      // hash of the poster's secret
+  target: Bytes<32>;      // verified answer: its hash. Reviewed work: zeros
+  contributor: Bytes<32>; // reviewed work: hash of the accepted contributor's secret
+  status: Status;
+}
+
+export ledger bounties: Map<Bytes<32>, Bounty>;
+
+witness secret(): Bytes<32>;
+witness answer(): Bytes<32>;
+
+export pure circuit idOf(id: Bytes<32>, sk: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<3, Bytes<32>>>([pad(32, "q17:id"), id, sk]);
+}
+
+export pure circuit answerHash(a: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "q17:answer"), a]);
+}
+
+circuit close(id: Bytes<32>, b: Bounty, status: Status): [] {
+  bounties.insert(disclose(id), Bounty {
+    reward: b.reward, refundTo: b.refundTo, deadline: b.deadline, poster: b.poster,
+    target: b.target, contributor: b.contributor, status: disclose(status)
+  });
+}
+
+// One transaction posts the bounty and locks its reward.
+export circuit post(id: Bytes<32>, amount: Uint<128>, refundTo: UserAddress,
+                    deadline: Uint<64>, target: Bytes<32>): [] {
+  assert(!bounties.member(disclose(id)), "Bounty already exists");
+  assert(blockTimeLt(disclose(deadline)), "Deadline has passed");
+  Night_take(amount);
+  bounties.insert(disclose(id), Bounty {
+    reward: disclose(amount), refundTo: disclose(refundTo), deadline: disclose(deadline),
+    poster: disclose(idOf(id, secret())), target: disclose(target),
+    contributor: default<Bytes<32>>, status: Status.OPEN
+  });
+}
+
+// Verified answer: a correct one is paid in the same transaction.
+export circuit solve(id: Bytes<32>, to: UserAddress): [] {
+  const b = bounties.lookup(disclose(id));
+  assert(b.status == Status.OPEN, "Bounty is closed");
+  assert(blockTimeLt(b.deadline), "Deadline has passed");
+  assert(b.target != default<Bytes<32>>, "This one is reviewed by its poster");
+  assert(disclose(answerHash(answer()) == b.target), "Wrong answer");
+  close(id, b, Status.PAID);
+  Night_pay(b.reward, to);
+}
+
+// Reviewed work: the poster accepts it. No money moves yet.
+export circuit approve(id: Bytes<32>, contributor: Bytes<32>): [] {
+  const b = bounties.lookup(disclose(id));
+  assert(b.status == Status.OPEN, "Bounty is closed");
+  assert(b.target == default<Bytes<32>>, "This one is checked by a proof");
+  assert(disclose(idOf(id, secret()) == b.poster), "Only the poster can accept");
+  bounties.insert(disclose(id), Bounty {
+    reward: b.reward, refundTo: b.refundTo, deadline: b.deadline, poster: b.poster,
+    target: b.target, contributor: disclose(contributor), status: Status.APPROVED
+  });
+}
+
+// Then the contributor claims the reward to a wallet they choose.
+export circuit claim(id: Bytes<32>, to: UserAddress): [] {
+  const b = bounties.lookup(disclose(id));
+  assert(b.status == Status.APPROVED, "Not accepted yet");
+  assert(disclose(idOf(id, secret()) == b.contributor), "Only the contributor can claim");
+  close(id, b, Status.PAID);
+  Night_pay(b.reward, to);
+}
+
+// After the deadline anyone can send the reward back, but only to the wallet
+// saved when it was posted.
+export circuit refund(id: Bytes<32>): [] {
+  const b = bounties.lookup(disclose(id));
+  assert(b.status == Status.OPEN, "Bounty is closed");
+  assert(blockTimeGte(b.deadline), "Deadline has not passed");
+  close(id, b, Status.REFUNDED);
+  Night_pay(b.reward, b.refundTo);
+}

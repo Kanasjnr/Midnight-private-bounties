@@ -54,6 +54,16 @@ export async function inboxTag(address: string, id: Uint8Array): Promise<string>
   return hex(await sha256(enc.encode("pb:inbox"), enc.encode(address.toLowerCase()), id));
 }
 
+/** Where a contributor's appeal to the arbiter is sent. Public too, like the inbox. */
+export async function arbiterTag(address: string, id: Uint8Array): Promise<string> {
+  return hex(await sha256(enc.encode("pb:arbiter-inbox"), enc.encode(address.toLowerCase()), id));
+}
+
+/** This account's key as an arbiter on one contract. One for all its bounties, because the poster needs it before there's a bounty. */
+export async function arbiterKey(sk: Uint8Array, address: string): Promise<bigint> {
+  return posterKeyFor(await sha256(enc.encode("pb:arbiter-chat"), sk), address, new Uint8Array(32));
+}
+
 /** This account's contact key for one bounty, from its identity secret. */
 export async function contactKey(sk: Uint8Array, address: string, id: Uint8Array): Promise<bigint> {
   return posterKeyFor(await sha256(enc.encode("pb:chat"), sk), address, id);

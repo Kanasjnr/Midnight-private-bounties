@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { instrument, TxProvider, useTx, type TxPhase } from "~/tx";
+import { didNotLand, NoLongerOpen, NOT_SEEN, retryRefused, SETTLED, UNCHECKED } from "../../../contract/retry.js";
+import { instrument, TxProvider, useTx, withReason, type TxPhase } from "~/tx";
 
 describe("instrument", () => {
   it("reports each step in the order midnight-js runs them", async () => {
@@ -62,7 +63,102 @@ describe("a wallet still busy with the last transaction", () => {
   });
 });
 
+describe("a transaction that never lands", () => {
+  // As the indexer provider is: a class instance, whose methods a spread would drop.
+  class Indexer {
+    constructor(private answer: () => Promise<string>) {}
+    seen: unknown[] = [];
+    watchForTxData(id: string, options?: unknown) {
+      this.seen.push([id, options]);
+      return this.answer();
+    }
+    queryContractState() {
+      return this.seen.length;
+    }
+  }
+  const setup = (answer: () => Promise<string>) => {
+    const base = { proofProvider: { proveTx: vi.fn() }, walletProvider: { balanceTx: vi.fn() }, midnightProvider: { submitTx: vi.fn() }, publicDataProvider: new Indexer(answer) };
+    return { base, p: instrument(base as never, () => {}) as unknown as typeof base };
+  };
+
+  it("is waited for with a limit, and the provider keeps its other methods", async () => {
+    const { base, p } = setup(async () => "landed");
+    expect(await p.publicDataProvider.watchForTxData("ab")).toBe("landed");
+    expect(base.publicDataProvider.seen).toEqual([["ab", { maxWaitMs: 180_000 }]]);
+    expect(p.publicDataProvider.queryContractState()).toBe(1);
+  });
+
+  it("says so in plain words, as something worth sending again", async () => {
+    const { p } = setup(() => Promise.reject(new Error("watchForTxData found nothing for ab within 180000 ms.")));
+    const err = await p.publicDataProvider.watchForTxData("ab").catch((e: unknown) => e);
+    expect((err as Error).message).toBe(NOT_SEEN);
+    expect(didNotLand(err)).toBe(true);
+  });
+});
+
+describe("sending again", () => {
+  const refused = () => new Error("submitTx rejected the transaction");
+  it("resends what the node refused, what failed in a block, and nothing else", async () => {
+    const send = vi.fn<() => Promise<string>>().mockRejectedValueOnce(refused()).mockRejectedValueOnce(new Error("The call was recorded on chain with status 'FailFallible' rather than")).mockResolvedValue("ok");
+    expect(await retryRefused(send, { waitMs: 0 })).toBe("ok");
+    const no = vi.fn(() => Promise.reject(new Error("x", { cause: { code: "Rejected" } })));
+    await expect(retryRefused(no, { waitMs: 0 })).rejects.toThrow("x");
+    expect(no).toHaveBeenCalledOnce();
+  });
+  it("stops once the bounty was settled meanwhile", async () => {
+    const send = vi.fn(() => Promise.reject(refused()));
+    await expect(retryRefused(send, { waitMs: 0, closed: async () => SETTLED })).rejects.toThrow("settled while your transaction was on its way");
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it("sends again when the indexer can't say whether it was settled (fifth audit, M1)", async () => {
+    const send = vi.fn<() => Promise<string>>().mockRejectedValueOnce(refused()).mockResolvedValue("ok");
+    const onAgain = vi.fn();
+    expect(await retryRefused(send, { waitMs: 0, onAgain, closed: () => Promise.reject(new Error("503")) })).toBe("ok");
+    expect(onAgain).toHaveBeenCalledOnce();
+  });
+  it("finds the refusal Midnight.js keeps beside the cause, and trusts a no from the user over it", () => {
+    const undiagnosed = Object.assign(new Error("undiagnosed", { cause: new Error("fetch failed") }), { errors: [refused(), new Error("fetch failed")] });
+    expect(didNotLand(undiagnosed)).toBe(true);
+    expect(didNotLand(new Error(UNCHECKED))).toBe(true);
+    expect(didNotLand(new Error("submitTx rejected the transaction", { cause: { code: "Rejected" } }))).toBe(false);
+  });
+  it("returns an earlier try that landed after all, even when the next one fails", async () => {
+    const send = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error(NOT_SEEN)).mockRejectedValue(new Error("failed assert: Bounty is closed"));
+    const landed = vi.fn<() => Promise<string | null>>().mockResolvedValueOnce(null).mockResolvedValue("paid");
+    expect(await retryRefused(send, { waitMs: 0, landed })).toBe("paid");
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("sends as often as asked, then gives the last error", async () => {
+    const send = vi.fn(() => Promise.reject(refused()));
+    await expect(retryRefused(send, { waitMs: 0, tries: 6 })).rejects.toThrow("rejected the transaction");
+    expect(send).toHaveBeenCalledTimes(6);
+  });
+  it("shows why it stopped, not the last try's provider error", async () => {
+    const p = instrument({ proofProvider: { proveTx: vi.fn() }, walletProvider: { balanceTx: vi.fn() }, midnightProvider: { submitTx: () => Promise.reject(new Error("1010")) } } as never, () => {}) as unknown as { midnightProvider: { submitTx: () => Promise<string> } };
+    await p.midnightProvider.submitTx().catch(() => {});
+    expect((withReason(new NoLongerOpen(SETTLED)) as Error).message).toBe(SETTLED);
+    expect((withReason(new Error("x")) as Error).message).toContain("1010");
+  });
+});
+
 describe("TxProvider", () => {
+  it("offers a retry of a post only when it wasn't sent, so a reward isn't locked twice", async () => {
+    let api!: ReturnType<typeof useTx>;
+    function Probe() {
+      api = useTx();
+      return null;
+    }
+    render(<TxProvider><Probe /></TxProvider>);
+    const failAt = (phase: TxPhase) =>
+      act(async () => {
+        await api.track("Posting", "T", async () => { api.report(phase); throw new Error("no"); }, { retry: () => {}, once: true }).catch(() => {});
+      });
+    await failAt("wallet");
+    expect(api.entries[0]!.retry).toBeDefined();
+    await failAt("sending");
+    expect(api.entries[0]!.retry).toBeUndefined();
+  });
+
   it("shows the wallet's own reason, which Midnight.js leaves out of its error", async () => {
     let api!: ReturnType<typeof useTx>;
     function Probe() {
@@ -106,5 +202,46 @@ describe("TxProvider", () => {
       await done;
     });
     expect(screen.getByText("Posting bounty|failed|wallet|rejected")).toBeInTheDocument();
+  });
+});
+
+describe("a transaction that was sent but reported as failed", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const run = async (landed: () => Promise<string | null>) => {
+    let tx!: ReturnType<typeof useTx>;
+    const Probe = () => ((tx = useTx()), null);
+    render(
+      <TxProvider>
+        <Probe />
+      </TxProvider>,
+    );
+    let out: string | null = null;
+    await act(async () => {
+      const p = tx
+        .track("Posting", "T", async () => {
+          tx.report("sending");
+          throw new Error("socket closed");
+        }, { once: true, retry: () => {}, landed })
+        .then((r) => (out = r), () => {});
+      await vi.advanceTimersByTimeAsync(10_000);
+      await p;
+    });
+    return { out, entry: tx.entries[0]! };
+  };
+  it("is done when the chain has it", async () => {
+    const { out, entry } = await run(async () => "found");
+    expect(out).toBe("found");
+    expect(entry.state).toBe("done");
+  });
+  it("can be tried again when the chain doesn't", async () => {
+    const { entry } = await run(async () => null);
+    expect(entry).toMatchObject({ state: "failed", landing: "no" });
+    expect(entry.retry).toBeDefined();
+  });
+  it("offers no second try when nobody could look", async () => {
+    const { entry } = await run(() => Promise.reject(new Error("offline")));
+    expect(entry.state).toBe("failed");
+    expect(entry.retry).toBeUndefined();
   });
 });

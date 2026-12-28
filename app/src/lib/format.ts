@@ -1,7 +1,7 @@
 // Display formatting for amounts, times and ids. Times are seconds since the
 // Unix epoch as bigint, like block time and the contract's deadlines.
 
-/** A whole token amount with thousands separators: 2,060. */
+/** A whole number with thousands separators: 2,060. */
 export function amount(n: bigint): string {
   return n.toLocaleString("en-US");
 }
@@ -14,6 +14,9 @@ export function units(raw: bigint, perUnit: bigint, digits = 2): string {
   const fracText = digits > 0 && frac > 0n ? `.${frac.toString().padStart(digits, "0").replace(/0+$/, "")}` : "";
   return `${amount(whole)}${fracText}`;
 }
+
+/** An amount of NIGHT held in STAR, exact to the last digit: 1,250.5. */
+export const night = (star: bigint): string => units(star, STAR_PER_NIGHT, 6);
 
 export const STAR_PER_NIGHT = 1_000_000n;
 export const SPECK_PER_DUST = 1_000_000_000_000_000n;
@@ -43,6 +46,11 @@ export function deadlineText(deadline: bigint, now: bigint): string {
 }
 
 /** A local date and time for `t`: "Nov 2, 14:30". */
+/** A time today, such as 14:59. */
+export function clockTime(t: bigint): string {
+  return new Date(Number(t) * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
 export function dateTime(t: bigint): string {
   return new Date(Number(t) * 1000).toLocaleString("en-US", {
     month: "short",

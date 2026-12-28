@@ -10,24 +10,23 @@ import { startingState, type Template } from '../../contract/deploy.js';
 import { Sim } from './sim.js';
 
 const rand32 = () => globalThis.crypto.getRandomValues(new Uint8Array(32));
-const color = rand32();
 
 const PREIMAGE: Template<Preimage.Ledger> = {
   contract: new Preimage.Contract(bountyWitnesses),
   ledger: Preimage.ledger,
-  args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+  args: (s) => [s.minReward, s.minWindow, s.commitDelay],
 };
 const WORK: Template<Work.Ledger> = {
   contract: new Work.Contract(bountyWitnesses),
   ledger: Work.ledger,
-  args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.slack, s.collectWindow],
+  args: (s) => [s.minReward, s.minWindow, s.slack, s.collectWindow],
 };
 
 const stateOf = (sim: unknown) => (sim as { state: ChargedState }).state;
 const preimageBoard = () =>
-  Sim.deploy({ contract: new Preimage.Contract(bountyWitnesses), ledger: Preimage.ledger, privateState: createBountyPrivateState(rand32()), args: [color, 10n, 1800n, 120n] });
+  Sim.deploy({ contract: new Preimage.Contract(bountyWitnesses), ledger: Preimage.ledger, privateState: createBountyPrivateState(rand32()), args: [10n, 1800n, 120n] });
 const workBoard = () =>
-  Sim.deploy({ contract: new Work.Contract(bountyWitnesses), ledger: Work.ledger, privateState: createBountyPrivateState(rand32()), args: [color, 1n, 0n, 900n, 7_776_000n] });
+  Sim.deploy({ contract: new Work.Contract(bountyWitnesses), ledger: Work.ledger, privateState: createBountyPrivateState(rand32()), args: [1n, 0n, 900n, 7_776_000n] });
 
 /** The state with the cell at `index` rewritten. */
 function withCell(data: ChargedState, index: number, change: (cell: { value: Uint8Array[]; alignment: unknown[] }) => unknown): ChargedState {
@@ -61,7 +60,7 @@ describe('a board joined by address', () => {
   it('is refused when it starts with bounties already on it', async () => {
     const sim = await preimageBoard();
     const now = BigInt(Math.floor(Date.now() / 1000));
-    await sim.call('postBounty', rand32(), { nonce: rand32(), color, value: 10n }, Preimage.pureCircuits.posterPublicKey(randomScalar()), 5n, now + 3600n, 't', 'd', now);
+    await sim.call('postBounty', rand32(), 10n, { bytes: rand32() }, Preimage.pureCircuits.posterPublicKey(randomScalar()), 5n, now + 3600n, 't', 'd', now);
     expect(await startingState(stateOf(sim), PREIMAGE)).toBeNull();
   });
 });

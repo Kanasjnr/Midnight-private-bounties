@@ -23,9 +23,9 @@ const PARTS = ["keys", "zkir", "compiler"];
 const contracts = existsSync(managed)
   ? readdirSync(managed).filter((c) => PARTS.every((dir) => existsSync(path.join(managed, c, dir))))
   : [];
-if (!contracts.includes("bounty_preimage") || !contracts.includes("test_token")) {
+if (!contracts.includes("bounty_preimage") || !contracts.includes("bounty_reviewed_work")) {
   console.error(
-    `[copy:zk] No proving keys for bounty_preimage and test_token in ${managed}.\n` +
+    `[copy:zk] No proving keys for bounty_preimage and bounty_reviewed_work in ${managed}.\n` +
       "Compile the contracts first:  npm run compile -w @midnight-ntwrk/example-private-bounties",
   );
   process.exit(1);

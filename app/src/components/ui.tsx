@@ -4,7 +4,7 @@
 import { forwardRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { Check, Copy, Loader2 } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, Loader2 } from "lucide-react";
 import type { Tone } from "~/lib/board";
 
 export function cx(...parts: Parameters<typeof clsx>): string {
@@ -80,6 +80,20 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
   return <input ref={ref} className={cx(FIELD, "h-11", className)} {...rest} />;
 });
 
+/** A field for something secret: hidden as you type, with a button to show it. `what` names it, as in "the passphrase". */
+export function SecretInput({ what, className, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, "type"> & { what: string }) {
+  const [show, setShow] = useState(false);
+  const label = `${show ? "Hide" : "Show"} ${what}`;
+  return (
+    <div className="relative">
+      <Input type={show ? "text" : "password"} spellCheck={false} autoCapitalize="none" autoCorrect="off" className={cx("pr-11", show && "font-mono", className)} {...rest} />
+      <button type="button" aria-label={label} title={label} onClick={() => setShow(!show)} className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1.5 text-muted hover:text-fg">
+        {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+      </button>
+    </div>
+  );
+}
+
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea({ className, ...rest }, ref) {
   return <textarea ref={ref} className={cx(FIELD, "min-h-24 resize-y py-2.5", className)} {...rest} />;
 });
@@ -128,7 +142,7 @@ export function Chip({ children, className }: { children: ReactNode; className?:
 }
 
 /** An amount in the mono face with its unit after it. */
-export function Amount({ value, unit = "TEST", className }: { value: string; unit?: string; className?: string }) {
+export function Amount({ value, unit = "NIGHT", className }: { value: string; unit?: string; className?: string }) {
   return (
     <span className={cx("whitespace-nowrap", className)}>
       <span className="tabular font-medium">{value}</span> <span className="text-[0.8em] font-normal text-faint">{unit}</span>

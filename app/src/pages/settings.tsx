@@ -1,16 +1,17 @@
-// Board settings: everything setup leaves out. Inviting people, test tokens,
+// Board settings: everything setup leaves out. Inviting people,
 // the board's other contracts, where proofs are made, and changing boards.
-import { useState, type ReactNode } from "react";
-import { toHex } from "@midnightntwrk/midnight-js-utils";
+import { useMemo, useState, type ReactNode } from "react";
 import { DEFAULT_PROOF_SERVER_URL } from "@/midnight/providers";
-import { parseAmount } from "@/midnight/private-bounties-api";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { CopyCommand, InviteForm, PROOF_COMMAND } from "~/components/setup-views";
-import { Button, CopyButton, Dot, Input, LinkButton, Panel } from "~/components/ui";
+import { useArbiterKey } from "~/components/work-talk";
+import { publicKeyOf } from "~/midnight/chat";
+import { arbiterInvite, workCircuits } from "~/midnight/work-api";
+import { Button, CopyButton, Dot, Field, Input, LinkButton, Panel } from "~/components/ui";
 import { WalletGate } from "~/components/wallet-gate";
 import { useProofServer } from "~/hooks/use-proof-server";
-import { boardCode, inviteLink, parseInvite } from "~/lib/board-code";
-import { amount, networkName, short } from "~/lib/format";
+import { boardCode, inviteLink, NAME_MAX, parseInvite } from "~/lib/board-code";
+import { networkName, short } from "~/lib/format";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
 
@@ -24,7 +25,7 @@ export function SettingsPage() {
       </header>
       <WalletGate doing="change your board's settings">
         <Invite />
-        <Tokens />
+        <BeArbiter />
         <Types />
         <Keys />
         <ChangeBoard />
@@ -49,11 +50,24 @@ function Section({ title, about, children }: { title: string; about: ReactNode; 
 }
 
 function Invite() {
-  const { boardAddress, work, templates, network } = useSession();
+  const { boardAddress, work, templates, network, boardName, setBoardName } = useSession();
+  const [name, setName] = useState(boardName ?? "");
   if (!boardAddress) return null;
-  const link = inviteLink(network, boardCode(boardAddress, work.address, templates.factor.address, templates.signed.address));
+  const link = inviteLink(network, boardCode(boardAddress, work.address, templates.factor.address, templates.signed.address), boardName);
   return (
-    <Section title="Invite people" about="Anyone with this link can read the board. They need a wallet only to post or solve.">
+    <Section title="Invite people" about="Anyone with this link can read the board. They need a wallet only to post, apply or solve.">
+      <Field id="board-name" label="Board name" hint={<span className="text-[13px] text-muted">Kept in this browser, and put in your invite links. It isn't on chain, so nothing checks it.</span>}>
+        <Input
+          id="board-name"
+          maxLength={NAME_MAX}
+          value={name}
+          placeholder="Such as Docs bounties"
+          onChange={(e) => {
+            setName(e.target.value);
+            setBoardName(e.target.value);
+          }}
+        />
+      </Field>
       <div className="flex items-center gap-2 rounded-lg border border-line-strong bg-page py-1.5 pr-1.5 pl-3.5">
         <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[13px] whitespace-nowrap text-fg-2">{link}</code>
         <CopyButton text={link} label="Copy the invite link" />
@@ -62,23 +76,21 @@ function Invite() {
   );
 }
 
-function Tokens() {
-  const { canMint, mint, rewardBalance, deployment, tokenProviders } = useSession();
-  const [text, setText] = useState("1000");
-  const n = parseAmount(text);
+/** The code someone gives a poster who wants them as arbiter. */
+function BeArbiter() {
+  const { work } = useSession();
+  const key = useArbiterKey();
+  const code = useMemo(() => (work.ps && key !== null ? arbiterInvite({ id: workCircuits.arbiterId(work.ps.sk), key: publicKeyOf(key) }) : null), [work.ps, key]);
+  if (!code) return null;
   return (
-    <Section title="Test tokens" about="Rewards are paid in TEST, which has no value. Solvers don't need any.">
-      {canMint ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <Input aria-label="Amount of TEST" inputMode="numeric" className="h-10 w-32 bg-page font-mono" value={text} onChange={(e) => setText(e.target.value)} />
-          <Button size="lg" variant="ghost" disabled={deployment.busy !== null || !tokenProviders || n === null} busy={deployment.busy === "Minting test tokens"} onClick={() => n !== null && void mint(n)}>
-            Get test tokens
-          </Button>
-          {rewardBalance !== null && <span className="text-sm text-muted">You have {amount(rewardBalance)} TEST</span>}
-        </div>
-      ) : (
-        <span className="text-sm text-muted">To post here, ask the board's owner for some TEST.</span>
-      )}
+    <Section
+      title="Be someone's arbiter"
+      about="Give this code to a poster on this board, and they can name you to settle disputes. If they reject work, the contributor can ask you to look, and you can overturn it. The same code works for every bounty here, so people can see they share an arbiter."
+    >
+      <div className="flex items-center gap-2 rounded-lg border border-line-strong bg-page py-1.5 pr-1.5 pl-3.5">
+        <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[13px] whitespace-nowrap text-fg-2">{code}</code>
+        <CopyButton text={code} label="Copy your arbiter code" />
+      </div>
     </Section>
   );
 }
@@ -86,9 +98,9 @@ function Tokens() {
 function Types() {
   const { work, templates } = useSession();
   return (
-    <Section title="Bounty types" about="Every board has verified answers. Each other type is its own contract, paying in the same token.">
+    <Section title="Bounty types" about="Every board has verified answers. Each other type is its own contract. All of them pay in NIGHT.">
       <div className="flex flex-col gap-5 text-sm">
-        <ExtraStep slot={work} name="reviewed work" about="A person checks the work and approves it." busyLabel="Starting reviewed work" />
+        <ExtraStep slot={work} name="reviewed work" about="A person checks the work and accepts it." busyLabel="Starting reviewed work" />
         <ExtraStep slot={templates.factor} name="factor bounties" about="Solvers prove they know two factors of a number." busyLabel="Adding factor bounties" />
         <ExtraStep slot={templates.signed} name="signed-record bounties" about="Solvers prove they hold a record an issuer signed." busyLabel="Adding signed record bounties" />
       </div>
@@ -156,7 +168,7 @@ function ChangeBoard() {
         onJoin={(text) => {
           const invite = parseInvite(text, network);
           if ("error" in invite) return invite.error;
-          openBoard(invite.code);
+          openBoard(invite.code, invite.name);
           return null;
         }}
       />
@@ -188,26 +200,23 @@ interface ExtraSlot {
   joining: boolean;
   joinError: string | null;
   retry: () => void;
-  state: { rewardColor: Uint8Array } | null;
   deploy: () => Promise<void>;
 }
 
 /** One of the board's other contracts: joined, joining, or not added yet. */
 function ExtraStep({ slot, name, about, busyLabel }: { slot: ExtraSlot; name: string; about: string; busyLabel: string }) {
-  const { deployment, colorHex } = useSession();
+  const { deployment } = useSession();
   const [pasted, setPasted] = useState("");
   const busy = deployment.busy !== null;
   const valid = /^[0-9a-f]{64}$/.test(pasted.trim().toLowerCase());
   const Name = name[0]!.toUpperCase() + name.slice(1);
   if (slot.address && slot.contract) {
-    const otherToken = slot.state !== null && colorHex !== null && toHex(slot.state.rewardColor) !== colorHex;
     return (
       <div className="flex flex-col gap-1">
         <span className="font-semibold">{Name}</span>
         <span className="text-muted">
           On this board, at <span className="font-mono text-[13px]">{short(slot.address, 10, 8)}</span>
         </span>
-        {otherToken && <span className="text-warn">It pays in a different token from this board, so rewards and balances won't line up. Use the one that came with this board's code.</span>}
       </div>
     );
   }

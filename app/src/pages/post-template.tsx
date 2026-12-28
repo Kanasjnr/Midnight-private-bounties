@@ -2,8 +2,8 @@
 // then a review of exactly what goes on chain, then one signed transaction.
 import { useState } from "react";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
-import { DETAILS_MAX, parseAmount, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
-import { amount, span } from "~/lib/format";
+import { DETAILS_MAX, postTime, randomBytes32, TITLE_MAX } from "@/midnight/private-bounties-api";
+import { night, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import {
   pointFromText,
@@ -17,7 +17,10 @@ import {
 } from "~/midnight/verified-api";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
-import { MintButton } from "~/components/mint-button";
+import { useDraftField } from "~/lib/drafts";
+import { postedTemplate, type Posted } from "~/midnight/landed";
+import { Cost } from "~/components/cost";
+import { NOT_ENOUGH, PublicPost, RewardField, useReward } from "~/components/money";
 import { Amount, Button, cx, Field, Input, LinkButton, Panel, Textarea, Visibility } from "~/components/ui";
 
 const PRESETS = [
@@ -27,24 +30,28 @@ const PRESETS = [
 ] as const;
 
 export function TemplatePostForm({ t }: { t: Template }) {
-  const { templates, now, colorHex, rewardBalance, run, deployment } = useSession();
+  const { templates, now, payTo, run, deployment, draft } = useSession();
+  const d = draft(`post-${t}`);
   const slot = templates[t];
   const [step, setStep] = useState<"edit" | "review">("edit");
-  const [title, setTitle] = useState("");
-  const [details, setDetails] = useState("");
-  const [reward, setReward] = useState("100");
+  // The same for every try at this post, so a late one can't lock a second reward.
+  const [salt] = useState(randomBytes32);
+  const [title, setTitle] = useDraftField(d, "title", "");
+  const [details, setDetails] = useDraftField(d, "details", "");
+  const [reward, setReward] = useDraftField(d, "reward", "100");
   const [preset, setPreset] = useState<bigint>(86_400n);
   // factor
-  const [n, setN] = useState("");
+  const [n, setN] = useDraftField(d, "n", "");
   // signed record
-  const [issuer, setIssuer] = useState("");
-  const [type, setType] = useState(RECORD_TYPES[0]!.name);
-  const [field, setField] = useState(1);
-  const [threshold, setThreshold] = useState("");
+  const [issuer, setIssuer] = useDraftField(d, "issuer", "");
+  const [type, setType] = useDraftField(d, "type", RECORD_TYPES[0]!.name);
+  const [fieldText, setField] = useDraftField(d, "field", "1");
+  const field = Number(fieldText);
+  const [threshold, setThreshold] = useDraftField(d, "threshold", "");
 
   if (!slot.state) return null;
   const state = slot.state;
-  const parsedReward = parseAmount(reward);
+  const { reward: parsedReward, short } = useReward(reward);
   const issuerPk = pointFromText(issuer);
   const fields = RECORD_TYPES.find((r) => r.name === type)?.fields ?? ["Field 1", "Field 2", "Field 3"];
   let schema: bigint | null = null;
@@ -59,7 +66,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
     details,
     reward: parsedReward ?? 0n,
     deadline: now + preset,
-    colorHex: colorHex ?? "",
+    salt,
     postedAt: postTime(Number(now) * 1000),
     n: /^\d+$/.test(n.trim()) ? BigInt(n.trim()) : undefined,
     rule:
@@ -67,22 +74,26 @@ export function TemplatePostForm({ t }: { t: Template }) {
         ? { issuerPk, schema, field, threshold: BigInt(threshold.trim()) }
         : undefined,
   };
-  const short = parsedReward !== null && rewardBalance !== null && rewardBalance < parsedReward;
   const error =
     parsedReward === null
       ? "Enter the reward as a whole number"
       : t === "signed" && issuer.trim() && !issuerPk
         ? "An issuer key looks like two hex numbers joined by a colon"
-        : (typeError ?? templatePostError(t, state, input, now) ?? (short ? "Your wallet doesn't hold enough TEST" : null));
+        : (typeError ?? templatePostError(t, state, input, now) ?? (short ? NOT_ENOUGH : null));
   const shownTitle = cleanTitle(title) || "Untitled bounty";
 
   const post = async () => {
     if (!slot.contract || !slot.providers || !slot.address || error) return;
     const address = slot.address;
-    const out = await run("Posting bounty", shownTitle, () => postTemplate(t, slot.contract!, slot.providers!, address, input), {
+    const out = await run<Posted>("Posting bounty", shownTitle, async () => postTemplate(t, slot.contract!, slot.providers!, address, input, await payTo()), {
+      once: true,
       href: (r) => href({ name: "bounty", address, id: toHex(r.id) }),
+      landed: () => postedTemplate(t, slot.providers!, address, salt),
     });
-    if (out) go({ name: "bounty", address, id: toHex(out.id) });
+    if (out) {
+      d.clear();
+      go({ name: "bounty", address, id: toHex(out.id) });
+    }
   };
 
   const checks =
@@ -96,13 +107,13 @@ export function TemplatePostForm({ t }: { t: Template }) {
         <Panel className="flex flex-col gap-3 p-5">
           <span className="text-[13px] font-medium text-muted">You are posting</span>
           <span className="text-lg leading-snug font-semibold break-words">{shownTitle}</span>
-          <Amount value={parsedReward !== null ? amount(parsedReward) : "–"} className="text-3xl" />
+          <Amount value={parsedReward !== null ? night(parsedReward) : "–"} className="text-3xl" />
           <span className="text-sm text-muted">Paid to whoever proves: {checks}.</span>
         </Panel>
         <Visibility
-          pub={t === "factor" ? "Title, question, reward, deadline, and N" : "Title, question, reward, deadline, the issuer's key, the record type, field and threshold"}
+          pub={t === "factor" ? "Title, question, deadline, N, the reward, and your wallet address" : "Title, question, deadline, the issuer's key, the record type, field and threshold, the reward, and your wallet address"}
           privLabel="Stays private"
-          priv={t === "factor" ? "The factors (only you can read them), and who found them" : "The record itself (only you can read it), and whose record it is"}
+          priv={t === "factor" ? "The factors. Only you can read them" : "The record itself. Only you can read it"}
         />
       </aside>
       <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-6">
@@ -149,7 +160,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
                     </datalist>
                   </Field>
                   <Field id="field" label="Field to check">
-                    <select id="field" value={field} onChange={(e) => setField(Number(e.target.value))} className="h-11 rounded-lg border border-line-strong bg-surface px-3 text-fg">
+                    <select id="field" value={field} onChange={(e) => setField(e.target.value)} className="h-11 rounded-lg border border-line-strong bg-surface px-3 text-fg">
                       {fields.map((f, i) => (
                         <option key={f} value={i + 1}>
                           {f}
@@ -164,12 +175,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
                 <span className="-mt-3 text-[13px] text-muted">You'll receive the whole record, encrypted to you.</span>
               </>
             )}
-            <Field id="reward" label="Reward" aside={short ? <MintButton /> : undefined} hint={<span className="text-[13px] text-muted">{rewardBalance !== null ? `You hold ${amount(rewardBalance)} TEST. ` : ""}At least {amount(state.minReward)}.</span>}>
-              <div className="flex h-11 items-center rounded-lg border border-line-strong bg-surface pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
-                <input id="reward" inputMode="numeric" value={reward} onChange={(e) => setReward(e.target.value)} className="h-full min-w-0 flex-1 border-0 bg-transparent px-3 tabular text-fg outline-none" />
-                <span className="text-sm text-muted">TEST</span>
-              </div>
-            </Field>
+            <RewardField value={reward} onChange={setReward} min={state.minReward} />
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className="mb-2 text-sm font-medium">Deadline</legend>
               <div role="group" className="flex gap-0.5 rounded-lg bg-chip p-0.5">
@@ -199,11 +205,11 @@ export function TemplatePostForm({ t }: { t: Template }) {
             <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] overflow-hidden rounded-lg border border-line text-sm">
               {(
                 [
-                  ["Template", TEMPLATES[t].name],
+                  ["Kind", TEMPLATES[t].name],
                   ["Title", shownTitle],
                   ["Question", details.trim()],
                   ["The proof checks", checks],
-                  ["Reward", `${parsedReward !== null ? amount(parsedReward) : "–"} TEST`],
+                  ["Reward", `${parsedReward !== null ? night(parsedReward) : "–"} NIGHT`],
                   ["Deadline", `In ${span(preset)}`],
                 ] as const
               ).map(([k, v], i) => (
@@ -213,12 +219,14 @@ export function TemplatePostForm({ t }: { t: Template }) {
                 </div>
               ))}
             </dl>
+            <PublicPost />
+            <Cost fee="post" />
             <div className="flex flex-wrap justify-end gap-3 border-t border-line pt-5">
               <Button variant="ghost" size="lg" onClick={() => setStep("edit")} disabled={deployment.busy !== null}>
                 Edit
               </Button>
               <Button size="lg" disabled={error !== null || deployment.busy !== null || !slot.contract} busy={deployment.busy === "Posting bounty"} onClick={() => void post()}>
-                Sign and post
+                Approve and post
               </Button>
             </div>
           </section>

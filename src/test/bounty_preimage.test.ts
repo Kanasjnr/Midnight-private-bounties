@@ -6,29 +6,21 @@
 //   D2  A wrong answer is rejected before anything is proved, and changes
 //       nothing.
 //   D3  Two solvers race: one is paid, and the node rejects the other's
-//       transaction whole, so they keep their coin.
-//   D4  Refund: rejected before the deadline and for a non-poster; after the
-//       deadline the poster gets the reward back.
+//       transaction whole.
+//   D4  Refund: rejected before the deadline; after it, someone else sends the
+//       refund and the poster gets the reward back.
 //   D5  A submit started before the deadline but landing after it is rejected
-//       whole: the bounty stays open and the solver keeps their coin.
+//       whole: the bounty stays open and nobody is paid.
+//   D7  Posts landing while a submit is on its way get it refused with the usual
+//       cost limit, but not when it left room in the limit (contract/room.ts).
 //
 // The poster derives a separate encryption key for every bounty (keys.ts).
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { deployContract, submitCallTx } from '@midnightntwrk/midnight-js-contracts';
+import { submitCallTx } from '@midnightntwrk/midnight-js-contracts';
 import { type ContractAddress, encodeCoinPublicKey } from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
-import {
-  encryptionKeys,
-  freshCoin,
-  mintNonce,
-  recipientOf,
-  shieldedBalance,
-  shieldedCoins,
-  tokenColor,
-  waitForShieldedBalance,
-  type TokenColor,
-} from './coins.js';
+import { STAR, addressOf, nightBalance, nightOwned, settledNight } from './night.js';
 import { assertNotInPublicState } from './sim.js';
 import type { EnvironmentConfiguration } from '@midnightntwrk/testkit-js';
 import pino from 'pino';
@@ -40,11 +32,9 @@ import { buildProviders, ledgerState, type BountyProviders } from '../providers.
 import {
   BountyPreimageContract,
   CompiledBountyPreimageContract,
-  CompiledTestTokenContract,
   bountyPreimageLedger,
   bountyPreimagePureCircuits as pure,
   bountyPreimageZkConfigPath,
-  testTokenZkConfigPath,
   Status,
   type BountyPreimageLedger,
 } from '../../contract/index.js';
@@ -52,6 +42,7 @@ import { bountyWitnesses, createBountyPrivateState, randomScalar, NO_ANSWER } fr
 import { posterKeyFor } from '../../contract/keys.js';
 import { retryRefused } from '../../contract/retry.js';
 import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
+import { withRoom } from '../../contract/room.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
 
@@ -62,12 +53,12 @@ const REMOTE = NETWORK !== 'local';
 const LONG = 45 * 60_000;
 // Three wallets that have never synced take about 47 minutes on Preview.
 const SETUP = REMOTE ? 150 * 60_000 : LONG;
-const REWARD = 100n;
-const STAKE = 10n;
+// Small, because the Preview wallets are shared by every run and some rewards stay locked.
+const REWARD = STAR / 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
-// Short, to keep the run short; a real board needs minutes (the app uses two).
+// Short, to keep the run short; a real board needs minutes (the app uses ten).
 const COMMIT_DELAY = 5n;
 // How long a commit gets to be proved and land before its delay must start.
 const COMMIT_LANDING = 180n;
@@ -75,8 +66,6 @@ const TITLE = 'Name the ship in the bottle';
 const DETAILS = 'What was the ship in the bottle on the mantel called? One word, as on its label. ⛵';
 // A minute back, so a block clock running slightly behind can't reject it.
 const postedAt = (): bigint => BigInt(Math.floor(Date.now() / 1000) - 60);
-// D4, D1, D2, D3 and D5 each escrow one reward; D2's and D5's stay locked.
-const BOUNTIES = 5n;
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 const newId = (): Uint8Array => new Uint8Array(randomBytes(32));
@@ -110,10 +99,7 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
   let alice: Party; // poster
   let bob: Party; // solver
   let charlie: Party; // second solver
-  let tokenProv: BountyProviders; // Alice's providers for the test token
-  let tokenAddress: ContractAddress;
   let address: ContractAddress;
-  let color: TokenColor;
 
   const posterSeed = new Uint8Array(randomBytes(32)); // derives the poster's key per bounty
   const D4salt = newId(); // D4's ID comes from this salt and Alice's secret
@@ -128,7 +114,7 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
 
   async function balance(p: Party): Promise<bigint> {
     await syncWallet(logger, p.wallet.wallet, 600_000);
-    return shieldedBalance(p.wallet, color);
+    return nightBalance(p.wallet);
   }
 
   async function call(p: Party, label: string, circuitId: string, args: unknown[], answer: bigint[] = NO_ANSWER) {
@@ -159,12 +145,13 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
   }
 
   async function post(salt: Uint8Array, answer: bigint[], deadline: number, label: string) {
+    const before = await balance(alice);
     const id = pure.bountyIdFor(salt, alice.sk);
-    const reward = freshCoin(color, REWARD);
     const key = await posterKeyFor(posterSeed, address, id);
-    await call(alice, label, 'postBounty', [salt, reward, pure.posterPublicKey(key), pure.answerHash(answer), BigInt(deadline), TITLE, DETAILS, postedAt()]);
-    await syncWallet(logger, alice.wallet.wallet, 600_000);
-    return { id, reward, key };
+    await call(alice, label, 'postBounty', [salt, REWARD, addressOf(alice.wallet), pure.posterPublicKey(key), pure.answerHash(answer), BigInt(deadline), TITLE, DETAILS, postedAt()]);
+    // Exactly the reward left the poster's wallet: fees are paid in DUST.
+    expect(await settledNight(alice.wallet, before - REWARD)).toEqual(before - REWARD);
+    return { id, key };
   }
 
   beforeAll(async () => {
@@ -192,40 +179,20 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     alice = await make('ALICE', 'alice');
     bob = await make('BOB', 'bob');
     charlie = await make('CHARLIE', 'charlie');
-    tokenProv = buildProviders(alice.wallet, testTokenZkConfigPath, config, 'pb-alice-token');
 
-    // The test token, then the bounty contract that accepts it.
-    const token = await (deployContract as any)(tokenProv, { compiledContract: CompiledTestTokenContract });
-    tokenAddress = token.deployTxData.public.contractAddress;
-    color = tokenColor('bounty:test-token', tokenAddress);
     const bounty = await deployImmutable(alice.prov, {
       compiledContract: CompiledBountyPreimageContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
-      args: [color.bytes, MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
+      args: [MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
     });
     address = bounty.deployTxData.public.contractAddress;
     await assertSafeBoard(alice.prov, CompiledBountyPreimageContract, address, {
       contract: new BountyPreimageContract(bountyWitnesses),
       ledger: bountyPreimageLedger,
-      args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+      args: (s) => [s.minReward, s.minWindow, s.commitDelay],
     }); // on chain, as deployed, and nobody can change it
-    logger.info(`token ${tokenAddress}, bounty contract ${address}`);
-
-    const keys = encryptionKeys(alice.wallet, bob.wallet, charlie.wallet);
-    for (const [to, amount] of [[alice, (BOUNTIES + 1n) * REWARD], [bob, 3n * STAKE], [charlie, 3n * STAKE]] as const) {
-      await (submitCallTx as any)(tokenProv, {
-        compiledContract: CompiledTestTokenContract,
-        contractAddress: tokenAddress,
-        circuitId: 'mint',
-        args: [amount, mintNonce(), recipientOf(to.wallet)],
-        additionalCoinEncPublicKeyMappings: keys,
-      });
-      await syncWallet(logger, alice.wallet.wallet, 600_000);
-    }
-    await waitForShieldedBalance(alice.wallet, color, (BOUNTIES + 1n) * REWARD, { logger });
-    await waitForShieldedBalance(bob.wallet, color, 3n * STAKE, { logger });
-    await waitForShieldedBalance(charlie.wallet, color, 3n * STAKE, { logger });
+    logger.info(`bounty contract ${address}`);
   }, SETUP);
 
   afterAll(async () => {
@@ -236,43 +203,36 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     // Long enough to cover D1 to D3, which run while this deadline passes.
     d4Deadline = nowSec() + 300;
     ({ id: D4 } = await post(D4salt, randomAnswer(), d4Deadline, 'D4 postBounty'));
-    await expect(call(alice, 'D4 early refund', 'refund', [D4, freshCoin(color, 0n)])).rejects.toThrow(/Deadline has not passed/);
+    await expect(call(alice, 'D4 early refund', 'refund', [D4])).rejects.toThrow(/Deadline has not passed/);
   }, LONG);
 
   it('D1: a committed answer, then one submit, pays the solver; the poster decrypts; nothing secret is public', async () => {
     const answer = randomAnswer();
-    const { id, reward, key } = await post(newId(), answer, nowSec() + 3600, 'D1 postBounty');
+    const { id, key } = await post(newId(), answer, nowSec() + 3600, 'D1 postBounty');
 
     const usableAt = await commit(bob, id, answer, 'D1');
     const bobBefore = await balance(bob);
-    const stake = freshCoin(color, STAKE);
-    await call(bob, 'D1 submit (bob)', 'submit', [id, stake, usableAt], answer);
-    const bobAfter = await waitForShieldedBalance(bob.wallet, color, bobBefore + REWARD, { logger });
-    expect(bobAfter - bobBefore).toEqual(REWARD); // reward in, own coin back
+    await call(bob, 'D1 submit (bob)', 'submit', [id, addressOf(bob.wallet), usableAt], answer);
+    const bobAfter = await settledNight(bob.wallet, bobBefore + REWARD);
+    expect(bobAfter - bobBefore).toEqual(REWARD);
 
     const l = await query();
     expect(l.bounties.lookup(id).status).toEqual(Status.SOLVED);
     // The text came through a real transaction, unicode included.
-    expect(l.listings.lookup(id)).toMatchObject({ title: TITLE, details: DETAILS, reward: REWARD });
-    expect(l.escrows.member(id)).toBe(false);
+    expect(l.listings.lookup(id)).toMatchObject({ title: TITLE, details: DETAILS });
     const delivery = l.deliveries.lookup(id);
     expect(pure.decrypt(delivery, key, id)).toEqual(answer);
 
-    const payout = (await shieldedCoins(bob.wallet, color)).find((c) => c.value === REWARD + STAKE);
-    expect(payout).toBeDefined();
     const secrets: Record<string, Uint8Array> = {
       posterSk: alice.sk,
       solverSk: bob.sk,
       posterKey: fieldBytes(key),
       posterSeed,
-      stakeNonce: stake.nonce,
-      payoutNonce: payout!.nonce,
       solverCoinKey: encodeCoinPublicKey(bob.wallet.getCoinPublicKey()),
       posterCoinKey: encodeCoinPublicKey(alice.wallet.getCoinPublicKey()),
     };
     answer.forEach((m, i) => (secrets[`answer[${i}]`] = fieldBytes(m)));
     assertNotInPublicState(l, secrets);
-    expect(Buffer.from(payout!.nonce).equals(Buffer.from(reward.nonce))).toBe(false);
   }, LONG);
 
   it('D2: a wrong answer is rejected before proving and changes nothing', async () => {
@@ -280,14 +240,13 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     const { id } = await post(newId(), answer, nowSec() + 3600, 'D2 postBounty');
     const wrong = [...answer];
     wrong[3] += 1n;
-    await expect(call(bob, 'D2 wrong answer', 'submit', [id, freshCoin(color, STAKE), 0n], wrong)).rejects.toThrow(/Wrong answer/);
+    await expect(call(bob, 'D2 wrong answer', 'submit', [id, addressOf(bob.wallet), 0n], wrong)).rejects.toThrow(/Wrong answer/);
     const l = await query();
     expect(l.bounties.lookup(id).status).toEqual(Status.OPEN);
     expect(l.deliveries.member(id)).toBe(false);
-    expect(l.escrows.member(id)).toBe(true);
   }, LONG);
 
-  it('D3: two solvers race; one is paid, the other keeps their coin', async () => {
+  it('D3: two solvers race; only one is paid', async () => {
     const answer = randomAnswer();
     const { id } = await post(newId(), answer, nowSec() + 3600, 'D3 postBounty');
     const [bobAt, charlieAt] = await Promise.all([commit(bob, id, answer, 'D3'), commit(charlie, id, answer, 'D3')]);
@@ -295,57 +254,134 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     const charlieBefore = await balance(charlie);
 
     const settled = await Promise.allSettled([
-      call(bob, 'D3 submit (bob, race)', 'submit', [id, freshCoin(color, STAKE), bobAt], answer),
-      call(charlie, 'D3 submit (charlie, race)', 'submit', [id, freshCoin(color, STAKE), charlieAt], answer),
+      call(bob, 'D3 submit (bob, race)', 'submit', [id, addressOf(bob.wallet), bobAt], answer),
+      call(charlie, 'D3 submit (charlie, race)', 'submit', [id, addressOf(charlie.wallet), charlieAt], answer),
     ]);
     const winners = settled.flatMap((s, i) => (s.status === 'fulfilled' ? [i === 0 ? 'bob' : 'charlie'] : []));
     settled.forEach((s, i) => s.status === 'rejected' && logger.info(`D3 loser ${i === 0 ? 'bob' : 'charlie'}: ${errText(s.reason).slice(0, 300)}`));
     expect(winners).toHaveLength(1);
 
-    const bobDelta = (await balance(bob)) - bobBefore;
-    const charlieDelta = (await balance(charlie)) - charlieBefore;
+    // The winner's NIGHT can take a moment to show; the loser's mustn't change.
+    const bobDelta = (winners[0] === 'bob' ? await settledNight(bob.wallet, bobBefore + REWARD) : await balance(bob)) - bobBefore;
+    const charlieDelta = (winners[0] === 'charlie' ? await settledNight(charlie.wallet, charlieBefore + REWARD) : await balance(charlie)) - charlieBefore;
     logger.info(`D3 winner ${winners[0]}: bob ${bobDelta}, charlie ${charlieDelta}`);
     expect(winners[0] === 'bob' ? [bobDelta, charlieDelta] : [charlieDelta, bobDelta]).toEqual([REWARD, 0n]);
     expect((await query()).bounties.lookup(id).status).toEqual(Status.SOLVED);
   }, LONG);
 
-  it('D4: after the deadline a non-poster refund is rejected and the poster is refunded', async () => {
+  it('D4: after the deadline a stranger can send the refund, and it goes to the poster', async () => {
     const wait = (d4Deadline + 10 - nowSec()) * 1000;
     if (wait > 0) await sleep(wait);
-    await expect(call(bob, 'D4 refund by non-poster', 'refund', [D4, freshCoin(color, 0n)])).rejects.toThrow(/Only the poster can refund/);
-
-    const aliceBefore = await balance(alice);
-    await call(alice, 'D4 refund (poster)', 'refund', [D4, freshCoin(color, 0n)]);
-    const aliceAfter = await waitForShieldedBalance(alice.wallet, color, aliceBefore + REWARD, { logger });
+    const [aliceBefore, bobBefore] = [await balance(alice), await balance(bob)];
+    await call(bob, 'D4 refund (sent by bob)', 'refund', [D4]);
+    const aliceAfter = await settledNight(alice.wallet, aliceBefore + REWARD);
     expect(aliceAfter - aliceBefore).toEqual(REWARD);
+    expect(await balance(bob)).toEqual(bobBefore);
     expect((await query()).bounties.lookup(D4).status).toEqual(Status.REFUNDED);
   }, LONG);
 
-  it('D5: a submit landing after the deadline is rejected whole; the solver keeps their coin', async () => {
+  /** `p`, holding each proved and balanced transaction back until `at` (seconds) has passed. */
+  function heldUntil(p: Party, at: number): Party {
+    const { midnightProvider } = p.prov;
+    const submitTx: typeof midnightProvider.submitTx = async (tx) => {
+      await new Promise((r) => setTimeout(r, Math.max(0, at * 1000 - Date.now())));
+      return midnightProvider.submitTx(tx);
+    };
+    return { ...p, prov: { ...p.prov, midnightProvider: { ...midnightProvider, submitTx } } };
+  }
+
+  it('D5: a submit landing after the deadline is rejected whole, and pays nobody', async () => {
     const answer = randomAnswer();
-    // Long enough for the post to land (about 36 s here), short enough that a
-    // proven submit (about 65 s) lands after it.
     // The commitment comes first, or the deadline would pass while it ages.
     const salt = newId();
     const usableAt = await commit(bob, pure.bountyIdFor(salt, alice.sk), answer, 'D5');
-    const { id } = await post(salt, answer, nowSec() + 60, 'D5 postBounty');
+    // Room to post and to prove on a slow machine; the submission is then held
+    // until the deadline has passed.
+    const deadline = nowSec() + 300;
+    const { id } = await post(salt, answer, deadline, 'D5 postBounty');
     const bobBefore = await balance(bob);
-
-    let outcome = 'accepted';
-    try {
-      await call(bob, 'D5 late submit', 'submit', [id, freshCoin(color, STAKE), usableAt], answer);
-    } catch (e) {
-      const msg = errText(e);
-      outcome = /Deadline has passed/.test(msg) ? 'rejected before proving' : 'rejected by the node';
-      logger.info(`D5: ${outcome}: ${msg.slice(0, 300)}`);
-    }
-    expect(outcome).not.toEqual('accepted');
-    // Right after the node rejects it, the wallet can still count the stake
-    // coin as spent in the failed transaction. It must come back in full.
+    await expect(call(heldUntil(bob, deadline + 20), 'D5 late submit', 'submit', [id, addressOf(bob.wallet), usableAt], answer)).rejects.toThrow(
+      /rejected the transaction|recorded on chain with status 'Fail/,
+    );
     await syncWallet(logger, bob.wallet.wallet, 600_000);
-    expect(await waitForShieldedBalance(bob.wallet, color, bobBefore, { timeoutMs: 180_000, logger })).toEqual(bobBefore);
+    expect(await settledNight(bob.wallet, bobBefore)).toEqual(bobBefore);
     const l = await query();
     expect(l.bounties.lookup(id).status).toEqual(Status.OPEN);
     expect(l.deliveries.member(id)).toBe(false);
+  }, LONG);
+
+  it("D6: a post that fails on chain doesn't cost the poster the reward", async () => {
+    const salt = newId();
+    const id = pure.bountyIdFor(salt, alice.sk);
+    const key = await posterKeyFor(posterSeed, address, id);
+    await balance(alice);
+    const before = await nightOwned(alice.wallet);
+    const held = async () => (await alice.prov.publicDataProvider.queryUnshieldedBalances(address))?.reduce((sum, b) => sum + b.balance, 0n) ?? 0n;
+    const heldBefore = await held();
+    const deadline = nowSec() + 60;
+    await expect(
+      call(heldUntil(alice, deadline + 20), 'D6 late post', 'postBounty', [salt, REWARD, addressOf(alice.wallet), pure.posterPublicKey(key), pure.answerHash(randomAnswer()), BigInt(deadline), TITLE, DETAILS, postedAt()]),
+    ).rejects.toThrow(/rejected the transaction|recorded on chain with status 'Fail/);
+    await syncWallet(logger, alice.wallet.wallet, 600_000);
+    // The wallet can go on holding the coin back for a while, so this counts what
+    // it owns, not what it's ready to spend.
+    expect(await nightOwned(alice.wallet)).toEqual(before);
+    logger.info(`D6: ready to spend ${await nightBalance(alice.wallet)} of ${before}`);
+    expect(await held()).toEqual(heldBefore);
+    expect((await query()).bounties.member(id)).toBe(false);
+  }, LONG);
+
+  it("D7: a poster's posts stop a submit with the usual limit, but not one with room in it", async () => {
+    // A small board of its own: there, a couple of posts are enough.
+    const main = address;
+    const board = await deployImmutable(alice.prov, {
+      compiledContract: CompiledBountyPreimageContract,
+      privateStateId: alice.psId,
+      initialPrivateState: createBountyPrivateState(alice.sk),
+      args: [MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
+    });
+    address = board.deployTxData.public.contractAddress;
+    try {
+      const answer = randomAnswer();
+      const { id } = await post(newId(), answer, nowSec() + 7200, 'D7 postBounty');
+      const usableAt = await commit(bob, id, answer, 'D7');
+      const to = addressOf(bob.wallet);
+      /** Runs `submit` with its proved transaction held back while Alice posts twice. */
+      const overtaken = async (submit: (p: Party) => Promise<any>) => {
+        let proved!: () => void;
+        let letGo!: () => void;
+        const ready = new Promise<void>((r) => (proved = r));
+        const go = new Promise<void>((r) => (letGo = r));
+        const { midnightProvider } = bob.prov;
+        const submitTx: typeof midnightProvider.submitTx = async (tx) => {
+          proved();
+          await go;
+          return midnightProvider.submitTx(tx);
+        };
+        const out = submit({ ...bob, prov: { ...bob.prov, midnightProvider: { ...midnightProvider, submitTx } } }).catch((e: unknown) => e);
+        await Promise.race([ready, out]);
+        for (let i = 0; i < 2; i++) await post(newId(), randomAnswer(), nowSec() + 3600, `D7 filler ${i + 1}`);
+        letGo();
+        return out;
+      };
+
+      const usual = await overtaken((p) => call(p, 'D7 usual submit', 'submit', [id, to, usableAt], answer));
+      expect(errText(usual)).toMatch(/rejected the transaction/);
+      expect((await query()).bounties.lookup(id).status).toEqual(Status.OPEN);
+
+      const before = await balance(bob);
+      const landed = await overtaken((p) => {
+        const target = { compiledContract: CompiledBountyPreimageContract, contractAddress: address, privateStateId: p.psId };
+        const contract = withRoom({ callTx: {} as Record<string, (...args: unknown[]) => Promise<any>> }, p.prov, target, ['submit']);
+        return contract.callTx['submit']!(id, to, usableAt);
+      });
+      expect(errText(landed)).not.toMatch(/rejected|recorded on chain/);
+      expect(landed.public.status).toEqual('SucceedEntirely');
+      logger.info(`D7: landed with room, fees ${JSON.stringify(landed.public.fees, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}` : v))}`);
+      expect((await query()).bounties.lookup(id).status).toEqual(Status.SOLVED);
+      expect(await settledNight(bob.wallet, before + REWARD)).toEqual(before + REWARD);
+    } finally {
+      address = main;
+    }
   }, LONG);
 });

@@ -8,12 +8,12 @@ export type Route =
   | { name: "board" }
   | { name: "mine" }
   | { name: "setup" }
-  /** The board's contracts, test tokens, invites and proofs. */
+  /** The board's contracts, invites and proofs. */
   | { name: "settings" }
   | { name: "issue" }
   | { name: "backup" }
   /** A shared board link: the network and the board code. */
-  | { name: "open-board"; network: string; code: string }
+  | { name: "open-board"; network: string; code: string; label?: string }
   | { name: "post" }
   | { name: "post-answer" }
   | { name: "post-work" }
@@ -24,6 +24,14 @@ export type Route =
 
 const HEX = /^[0-9a-f]+$/;
 
+function decoded(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return "";
+  }
+}
+
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "mine") return { name: "mine" };
@@ -31,7 +39,9 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === "settings") return { name: "settings" };
   if (parts[0] === "issue") return { name: "issue" };
   if (parts[0] === "backup") return { name: "backup" };
-  if (parts[0] === "board" && parts.length === 3 && /^[a-z]+$/.test(parts[1]!)) return { name: "open-board", network: parts[1]!, code: parts[2]!.toLowerCase() };
+  if (parts[0] === "board" && (parts.length === 3 || parts.length === 4) && /^[a-z]+$/.test(parts[1]!)) {
+    return { name: "open-board", network: parts[1]!, code: parts[2]!.toLowerCase(), ...(parts[3] ? { label: decoded(parts[3]) } : {}) };
+  }
   if (parts[0] === "post") return parts[1] === "answer" ? { name: "post-answer" } : parts[1] === "work" ? { name: "post-work" } : { name: "post" };
   if ((parts[0] === "b" || parts[0] === "w") && parts.length === 3) {
     const [, address, id] = parts.map((p) => p.toLowerCase());
@@ -53,7 +63,7 @@ export function href(route: Route): string {
     case "post-work":
       return "#/post/work";
     case "open-board":
-      return `#/board/${route.network}/${route.code}`;
+      return `#/board/${route.network}/${route.code}${route.label ? `/${encodeURIComponent(route.label)}` : ""}`;
     default:
       return `#/${route.name}`;
   }
@@ -85,6 +95,8 @@ const hash = externalStore(typeof window === "undefined" ? "" : window.location.
     if (parseRoute(window.location.hash).name === "setup" && NEEDS_SETUP.has(left.name)) storage.set(RETURN_KEY, hash.get());
     set(window.location.hash);
     window.scrollTo({ top: 0 });
+    // Without a page load, a screen reader and the Tab key would stay on the link that was pressed.
+    window.requestAnimationFrame(() => document.getElementById("main")?.focus({ preventScroll: true }));
   };
   set(window.location.hash);
   window.addEventListener("hashchange", onChange);

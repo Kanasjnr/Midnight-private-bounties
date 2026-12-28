@@ -40,7 +40,7 @@ describe("key backup", { timeout: 240_000 }, () => {
     await a.forContract(board.work!).set(PRIVATE_STATE_ID, work);
     // The signed-record contract is on the board but this browser never joined it.
 
-    const backup = await makeBackup(a, "preview", board, "44".repeat(32));
+    const backup = await makeBackup(a, "preview", board);
     expect(Object.keys(backup.states).sort()).toEqual([board.verified, board.work].sort());
     expect(JSON.stringify(backup)).not.toContain(Buffer.from(verified.sk).toString("hex"));
 
@@ -60,11 +60,11 @@ describe("key backup", { timeout: 240_000 }, () => {
   });
 
   it("refuses an empty backup and files that aren't backups", async () => {
-    await expect(makeBackup(browserStore("empty", PASS_A), "preview", board, null)).rejects.toThrow("no keys to back up");
+    await expect(makeBackup(browserStore("empty", PASS_A), "preview", board)).rejects.toThrow("no keys to back up");
     expect(() => parseBackup("not json")).toThrow("isn't a Private Bounties backup");
     expect(() => parseBackup(JSON.stringify({ kind: "private-bounties/signed-record" }))).toThrow("isn't a Private Bounties backup");
     // A state for a contract that isn't on the backup's board.
-    const stray = { kind: "private-bounties/backup", version: 1, network: "preview", createdAt: "", board, token: null, signingKeys: null, states: { ["55".repeat(32)]: { format: "midnight-private-state-export", encryptedPayload: "x", salt: "y" } } };
+    const stray = { kind: "private-bounties/backup", version: 1, network: "preview", createdAt: "", board, signingKeys: null, states: { ["55".repeat(32)]: { format: "midnight-private-state-export", encryptedPayload: "x", salt: "y" } } };
     expect(() => parseBackup(JSON.stringify(stray))).toThrow("isn't a Private Bounties backup");
   });
 });
