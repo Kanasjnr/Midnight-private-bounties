@@ -55,7 +55,8 @@ Diffie-Hellman key exchange on the Jubjub curve, and the proof shows it was done
 **Non-goals (v1)**
 - Large files. Payloads are a few hundred bytes: answers, records and credentials.
 - Arbitrary checkers. Every checker is a Compact circuit, so v1 ships three templates.
-- Real-value payments. The demo pays with a test token the app mints itself.
+- Real-value payments. The demo pays with a test token the app mints itself. Section 23 plans rewards in
+  NIGHT, which has no value on the test networks either.
 - Dispute resolution beyond reviewed work's optional arbiter, who can only overturn a
   rejection. Reputation.
 
@@ -777,6 +778,7 @@ What moving to Ledger 9 changes here, from Q16:
 | Q14 | Can the UI read a contract's history (activity, post times, paid amounts) from the indexer? | ✅ Answered | Yes: `contract(address) { actions(limit) }` on the Preview indexer lists every action with its circuit name, block timestamp (in milliseconds) and the state after it. It doesn't say which bounty changed (compare states), and it doesn't page by offset. Post time and amount are simpler written into `listings` at post time, which they now are (section 7). [Results](spike/q14-indexer-history/RESULTS.md) |
 | Q15 | Can bounty chat run over public Nostr relays? | ✅ Answered | Yes: five of seven relays took our events, delivered them live in 150 to 480 ms, returned them by thread tag, and kept only the newer version of an edit. Every one took 4 KiB; some refused 16 or 64 KiB, one banned the IP. `nostr-tools` adds 16.6 KB gzipped. After 19 hours four of the five relays still had the events and one had dropped them, so the app also keeps them in the browser; a week still to check. [Results](spike/q15-nostr-chat/RESULTS.md) |
 | Q16 | Does Private Bounties work on Ledger 9 (compiler 0.36.0, Midnight.js 5)? | ✅ Yes | All four devnet suites pass on Preview in CI (2026-11-14, [run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/43594657389)): preimage D1 to D5, factor, signed record, and reviewed work W1, W2, W3 and W5, 13 of 13. The node's rejections in that run are the ones the tests expect: `NullifierAlreadyPresent` for the race loser, a failed transcript replay for the late submit. Open: `postBounty` can be rejected with `Custom error: 104` (midnight-ledger#839, fixed upstream, final release pending); it's intermittent, and didn't hit this run. The two-solver race failing locally was the proof server's 10-job queue, not Ledger 9. [Results](spike/q16-ledger9/RESULTS.md) |
+| Q17 | Can the contract hold NIGHT from the connected wallet and pay it out, with no token of our own? | ✅ Yes on a local devnet | Posting and locking are one transaction; a correct answer is paid at once, accepted work is claimed, and an expired bounty goes back to the poster's wallet whoever sends the refund. Payouts are public. Not run with 1AM yet. [Results](spike/q17-night-payments/RESULTS.md) |
 
 ## 19. Build plan (tentative)
 
@@ -875,7 +877,8 @@ two-solver race failed: both solvers committed at the same moment, and the node 
 The likely cause, repeated in the simulator, is the cost limit each transaction carries: its cost on the state it was made
 from, plus 20%. While the set of commitments is small, one more entry can cost the next commit more than that. It's refused
 every time when the board had exactly one commitment, as in that run. Nothing is lost, because a commit pays nothing in. The app
-and the network suites now send a refused commit again (`contract/retry.ts`). 🔬 A Preview run has to confirm it. Accepted for now: relays can link a poster's bounties (M5).
+and the network suites now send a refused commit again (`contract/retry.ts`). All four suites, the race among them,
+passed on Preview on 2026-12-28 ([run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/52179778210)). Accepted for now: relays can link a poster's bounties (M5).
 
 ### Enhancements
 
@@ -910,5 +913,38 @@ Each needs a `README.md`, an `AGENTS.md`, and simulator and network suites. This
 1. Move to 0.37.0 and Midnight.js 6 and regenerate `ui/` (done), and run every suite in CI.
 2. Fix F1, F2 and F3, then the third audit and its fixes (done), and run the Preview suites.
 3. Repeat the 1AM wallet run on this version (done on Preview, 2026-12-27).
-4. Merge `next-release` into `main`, then the Preprod run.
-5. Split out the examples in the order above.
+4. Merge `next-release` into `main` (done, 2026-12-28).
+5. Pay rewards in NIGHT (section 23), then the Preprod run.
+6. Split out the examples in the order above.
+
+## 23. Rewards in NIGHT (planned, 2026-12-28)
+
+Someone who posts a bounty expects to pay with what's in their wallet, and whoever earns it expects that
+to arrive in theirs. Today the app creates its own test token and mints it first. The plan is to hold
+**NIGHT** in the bounty contract instead: no token to create, no minting and no separate deposit. Spike
+Q17 ran every money path on a local devnet ([results](spike/q17-night-payments/RESULTS.md)).
+
+| Step | What happens |
+|---|---|
+| Post | The poster's wallet pays the reward into the contract, in the transaction that posts the bounty |
+| Verified answer | The solver commits, waits, then submits. A correct answer is paid to their wallet in that transaction |
+| Reviewed work | Accepting moves no money. The contributor then claims, to a wallet they choose. If the poster never reviews, they can claim once the review time runs out, as today |
+| Refund | After the deadline anyone can send it, but only to the wallet saved when the bounty was posted. A contract can't act by itself, so someone has to |
+
+**In the contracts:** a `night_escrow` module (`receiveUnshielded` to take, `sendUnshielded` to pay) replaces
+`escrow`. Each bounty stores its reward and refund address. `rewardColor`, the escrow coins and the zero-value
+coin go away. The commit step, encryption, windows and arbiter stay. A contract has one NIGHT balance for all
+its bounties, so a bounty must close in the call that pays it, and never pay more than it recorded.
+
+**What it costs in privacy.** NIGHT is unshielded, so the wallets of the poster and of whoever is paid, and the
+amount, are public. The per-bounty pseudonyms no longer hide a poster: their wallet appears on every bounty they
+post. The answer, submitted work, chat and applicants who weren't picked stay private.
+
+**Mainnet:** most NIGHT there is still on Cardano, and the bridge to Midnight is off until governance enables it,
+so contracts that move NIGHT fail on Mainnet until then.
+
+**The contracts of sections 7 and 9 stay** as the "private payout" example. A vault that swaps NIGHT for a
+shielded token was considered: it would hide who gets paid, but adds a deposit and a withdrawal to every bounty.
+
+🔬 Open: the same paths with 1AM on Preview, and whether posting all of a wallet's NIGHT leaves enough DUST for
+its next transaction.
