@@ -37,7 +37,7 @@ export default defineConfig({
     // A remote wallet build plus the faucet funding gate needs far longer than
     // a local devnet's beforeAll.
     hookTimeout: isRemote ? 150 * 60_000 : 15 * 60_000,
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'private-payout/test/*.test.ts'],
     // roulette.test.ts and privacy.test.ts share the same Alice/Bob wallets.
     // Vitest runs test files in parallel by default, and concurrent spends of
     // the same UTXOs produce nondeterministic balancing failures.

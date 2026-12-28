@@ -51,6 +51,11 @@ import * as v9 from '@midnightntwrk/midnight-js-protocol/v9';
 
 /** Coin public key used when the test doesn't pick one (hex, 32 bytes). */
 export const SIM_COIN_PUBLIC_KEY = '00'.repeat(32);
+/** NIGHT's token type: nativeToken() in Compact. */
+const NIGHT = '00'.repeat(32);
+
+/** A wallet address in the form circuits take, from its hex. */
+export const walletOf = (address: string) => ({ bytes: new Uint8Array(Buffer.from(address, 'hex')) });
 
 /** The parts of a compiler-generated `Contract<PS>` the harness uses. */
 export interface SimContract<PS> {
@@ -207,6 +212,26 @@ export class Sim<C extends SimContract<PS>, PS, L> {
     const [parts] = v9.partitionTranscripts([call], v9.LedgerParameters.initialParameters());
     const transcript = parts![0] ?? parts![1]!;
     return (state) => void at(state).runTranscript(transcript, v9.CostModel.initialCostModel());
+  }
+
+  /** The NIGHT the last call took into the contract, and what it paid to which wallet (hex address). */
+  night(): { taken: bigint; paid: { to: string; amount: bigint }[] } {
+    if (!this.lastContext) throw new Error('no call yet');
+    const { unshieldedInputs, unshieldedOutputs, claimedUnshieldedSpends } = this.lastContext.callContext.currentQueryContext.effects;
+    const total = (m: typeof unshieldedInputs) => {
+      let sum = 0n;
+      for (const [token, v] of m) {
+        if (token.tag !== 'unshielded' || token.raw !== NIGHT) throw new Error('moved a token other than NIGHT');
+        sum += v;
+      }
+      return sum;
+    };
+    const paid = [...claimedUnshieldedSpends].map(([[token, to], amount]) => {
+      if (token.tag !== 'unshielded' || token.raw !== NIGHT || to.tag !== 'user') throw new Error('paid something other than NIGHT to a wallet');
+      return { to: to.address, amount };
+    });
+    if (total(unshieldedOutputs) !== paid.reduce((sum, p) => sum + p.amount, 0n)) throw new Error("what left the contract isn't what was paid");
+    return { taken: total(unshieldedInputs), paid };
   }
 
   /** The decoded public ledger, as an indexer would show it. */

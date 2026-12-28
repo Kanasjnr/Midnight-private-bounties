@@ -8,10 +8,11 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "compile": "compact compile +0.37.0 contract/bounty_preimage.compact contract/managed/bounty_preimage && compact compile +0.37.0 contract/bounty_factor.compact contract/managed/bounty_factor && compact compile +0.37.0 contract/bounty_signed_record.compact contract/managed/bounty_signed_record && compact compile +0.37.0 contract/bounty_reviewed_work.compact contract/managed/bounty_reviewed_work && compact compile +0.37.0 contract/test_token.compact contract/managed/test_token",
-    "compile:fast": "compact compile +0.37.0 --skip-zk contract/bounty_preimage.compact contract/managed/bounty_preimage && compact compile +0.37.0 --skip-zk contract/bounty_factor.compact contract/managed/bounty_factor && compact compile +0.37.0 --skip-zk contract/bounty_signed_record.compact contract/managed/bounty_signed_record && compact compile +0.37.0 --skip-zk contract/bounty_reviewed_work.compact contract/managed/bounty_reviewed_work && compact compile +0.37.0 --skip-zk contract/test_token.compact contract/managed/test_token",
+    "compile": "compact compile +0.37.0 contract/bounty_preimage.compact contract/managed/bounty_preimage && compact compile +0.37.0 contract/bounty_factor.compact contract/managed/bounty_factor && compact compile +0.37.0 contract/bounty_signed_record.compact contract/managed/bounty_signed_record && compact compile +0.37.0 contract/bounty_reviewed_work.compact contract/managed/bounty_reviewed_work",
+    "compile:fast": "compact compile +0.37.0 --skip-zk contract/bounty_preimage.compact contract/managed/bounty_preimage && compact compile +0.37.0 --skip-zk contract/bounty_factor.compact contract/managed/bounty_factor && compact compile +0.37.0 --skip-zk contract/bounty_signed_record.compact contract/managed/bounty_signed_record && compact compile +0.37.0 --skip-zk contract/bounty_reviewed_work.compact contract/managed/bounty_reviewed_work",
+    "compile:private-payout": "compact compile +0.37.0 --skip-zk private-payout/contract/bounty_preimage.compact private-payout/contract/managed/bounty_preimage && compact compile +0.37.0 --skip-zk private-payout/contract/bounty_factor.compact private-payout/contract/managed/bounty_factor && compact compile +0.37.0 --skip-zk private-payout/contract/bounty_signed_record.compact private-payout/contract/managed/bounty_signed_record && compact compile +0.37.0 --skip-zk private-payout/contract/bounty_reviewed_work.compact private-payout/contract/managed/bounty_reviewed_work",
     "typecheck": "tsc --noEmit -p .",
-    "test": "NODE_OPTIONS='--experimental-vm-modules' vitest run --exclude 'src/**/*.sim.test.ts'",
+    "test": "NODE_OPTIONS='--experimental-vm-modules' vitest run --exclude '**/*.sim.test.ts'",
     "test:sim": "vitest run --passWithNoTests .sim.test.ts",
     "test:local": "MIDNIGHT_NETWORK=local npm test --",
     "test:preview": "MIDNIGHT_NETWORK=preview npm test --",

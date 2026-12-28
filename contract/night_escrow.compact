@@ -1,0 +1,19 @@
+// Rewards held in NIGHT. NIGHT is unshielded: the amount and the wallets on
+// both sides are public.
+//
+// The contract has one NIGHT balance for all its bounties, so each bounty must
+// record what it holds, and must close in the same call that pays it out.
+module night_escrow {
+  import CompactStandardLibrary;
+
+  // Takes `amount` (in STAR) from whoever sends the transaction. Their wallet
+  // adds the NIGHT when it balances it.
+  export circuit take(amount: Uint<128>): [] {
+    assert(disclose(amount) > 0, "Reward has no value");
+    receiveUnshielded(nativeToken(), disclose(amount));
+  }
+
+  export circuit pay(amount: Uint<128>, to: UserAddress): [] {
+    sendUnshielded(nativeToken(), disclose(amount), right<ContractAddress, UserAddress>(disclose(to)));
+  }
+}

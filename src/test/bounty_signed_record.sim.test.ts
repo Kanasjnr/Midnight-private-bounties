@@ -4,7 +4,7 @@
 // schema tag, and a threshold on one field of the record.
 
 import { describe, expect, it, vi } from 'vitest';
-import { Sim, assertNotInPublicState, expectRejects } from './sim.js';
+import { Sim, assertNotInPublicState, expectRejects, walletOf } from './sim.js';
 import { Contract, ledger, pureCircuits, Status } from '../../contract/managed/bounty_signed_record/contract/index.js';
 import {
   bountyWitnesses,
@@ -15,7 +15,6 @@ import {
 import { hedgedNonce, JUBJUB_ORDER, signRecord } from '../../contract/signing.js';
 
 const REWARD = 100n;
-const STAKE = 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
@@ -39,8 +38,6 @@ const fieldBytes = (x: bigint): Uint8Array => {
   return b;
 };
 
-const color = rand32();
-const freshCoin = (value: bigint) => ({ nonce: rand32(), color, value });
 // [schema tag, amount, issued at, subject]
 const recordWithAmount = (amount: bigint, schema: bigint = SCHEMA): bigint[] => [schema, amount, nowSec(), randomScalar()];
 
@@ -54,7 +51,7 @@ async function setup(witnesses = bountyWitnesses) {
     contract: new Contract(witnesses),
     ledger,
     privateState: createBountyPrivateState(posterSk),
-    args: [color, MIN_REWARD, MIN_WINDOW],
+    args: [MIN_REWARD, MIN_WINDOW],
     coinPublicKey: POSTER_PK,
   });
   const salt = rand32();
@@ -62,11 +59,11 @@ async function setup(witnesses = bountyWitnesses) {
   const post = (bountySalt: Uint8Array, issuer = issuerPk, field = FIELD) =>
     sim
       .as(POSTER_PK)
-      .call('postBounty', bountySalt, freshCoin(REWARD), pureCircuits.publicKey(posterKey), issuer, SCHEMA, field, THRESHOLD, nowSec() + 3600n, TITLE, DETAILS, nowSec());
+      .call('postBounty', bountySalt, REWARD, walletOf(POSTER_PK), pureCircuits.publicKey(posterKey), issuer, SCHEMA, field, THRESHOLD, nowSec() + 3600n, TITLE, DETAILS, nowSec());
   await post(salt);
   const submitAs = (record: bigint[], signature: SchnorrSignature) => {
     sim.as(SOLVER_PK).privateState = createBountyPrivateState(solverSk, record, signature);
-    return sim.call('submit', id, freshCoin(STAKE));
+    return sim.call('submit', id, walletOf(SOLVER_PK));
   };
   return { sim, id, posterSk, solverSk, posterKey, issuerSk, issuerPk, post, submitAs };
 }
@@ -80,11 +77,8 @@ describe('bounty_signed_record (in memory)', () => {
     const l = f.sim.ledger();
     expect(l.bounties.lookup(f.id).status).toEqual(Status.SOLVED);
     expect(l.bounties.lookup(f.id).schema).toEqual(SCHEMA);
-    expect(l.listings.lookup(f.id)).toMatchObject({ title: TITLE, details: DETAILS, reward: REWARD });
-    const paid = (f.sim.lastContext?.callContext.currentZswapLocalState?.outputs ?? []).filter(
-      (o) => o.recipient.is_left && hex(o.recipient.left.bytes) === SOLVER_PK && o.coinInfo.value === REWARD + STAKE,
-    );
-    expect(paid).toHaveLength(1);
+    expect(l.listings.lookup(f.id)).toMatchObject({ title: TITLE, details: DETAILS });
+    expect(f.sim.night()).toEqual({ taken: 0n, paid: [{ to: SOLVER_PK, amount: REWARD }] });
     expect(pureCircuits.decrypt(l.deliveries.lookup(f.id), f.posterKey, f.id)).toEqual(record);
 
     const secrets: Record<string, Uint8Array> = {
