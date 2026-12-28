@@ -3,26 +3,21 @@
 // (src/test/bounty_preimage.test.ts) through a browser wallet, with the poster
 // in one wallet account and the solver in another:
 //
-//   poster  deploy the test token → deploy a bounty contract → mint tokens →
-//           post a bounty (the wallet funds the reward) → decrypt the answer,
-//           or refund after the deadline
-//   solver  join by address → submit the answer with a zero-value coin →
-//           receive the reward
+//   poster  deploy a bounty contract → post a bounty (the reward leaves the
+//           wallet as NIGHT) → decrypt the answer, or refund after the deadline
+//   solver  join by address → submit the answer → receive the reward in NIGHT
 //
 // This is the page for spike Q6: can a real wallet (Lace, 1AM) balance and
 // submit these transactions? Every call is written to a results log that can
 // be copied out, with its tx id, block and time, or the exact error.
 //
-// The test token is the example's second contract. Its providers come from
-// useMidnightProviders().providersFor, and its address is kept here (the
-// template's useDeployment remembers only the bounty contract's). What the
-// board decides (whose bounty, what each account may do) comes from the pure
-// helpers in @/midnight/private-bounties-api, which the circuits test checks
-// against the real contract.
+// What the board decides (whose bounty, what each account may do) comes from
+// the pure helpers in @/midnight/private-bounties-api, which the circuits test
+// checks against the real contract.
 //
 // Seed file: generated once by `yarn new:ui`, then yours to edit. The drift
 // check ignores it.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Copy, Loader2 } from "lucide-react";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { Button } from "@/components/ui/button";
@@ -33,9 +28,11 @@ import { WalletBalancesCard } from "@/components/wallet-balances-card";
 import { useContractState } from "@/hooks/use-contract-state";
 import { useDeployment, type Deployment } from "@/hooks/use-deployment";
 import { useWallet } from "@/hooks/use-wallet";
+import { walletUserAddress } from "@/lib/addresses";
 import { errorMessage } from "@/lib/errors";
 import { formatLedgerValue, type LedgerField } from "@/lib/ledger-format";
 import { storage } from "@/lib/storage";
+import { formatStar, STAR_PER_NIGHT } from "@/lib/tokens";
 import type { Ledger, PrivateBountiesPrivateState } from "@/midnight/contract";
 import { DEFAULT_PROOF_SERVER_URL } from "@/midnight/providers";
 import { useMidnightProviders } from "@/providers/midnight-providers";
@@ -43,49 +40,35 @@ import {
   actionError,
   bountyViews,
   deployPrivateBounties,
-  deployTestToken,
   joinPrivateBounties,
   ledger$,
   listingError,
   postError,
   postTime,
-  mintTestTokens,
   parseAmount,
+  parseNight,
   postNewBounty,
   readAnswer,
   readPrivateState,
-  freshCoin,
   refund,
   Status,
   submitAnswer,
-  TOKEN_ZK_ASSETS_PATH,
-  tokenColor,
   type BountyView,
   type PrivateBountiesContract,
-  type TokenCircuits,
-  type TokenProviders,
 } from "@/midnight/private-bounties-api";
 
 /** Exported ledger fields and how they're stored, from contract-info.json. */
 const LEDGER_FIELDS: LedgerField[] = [
-  { name: "rewardColor", storage: "Cell" },
   { name: "bounties", storage: "Map" },
-  { name: "escrows", storage: "Map" },
   { name: "deliveries", storage: "Map" },
 ];
 
 const STATUS_NAMES = ["OPEN", "SOLVED", "REFUNDED"] as const;
-const TOKEN_KEY_PREFIX = "private-bounties-ui:token-address:";
 const LOG_KEY = "private-bounties-ui:q6-log";
 /** Where the template's providers context remembers the proving choice. */
 export const PROVING_KEY = "private-bounties-ui:proving";
 
-/** What the deploy form collects: the reward token. */
-interface DeployInput {
-  tokenAddress: string;
-}
-
-type BountyDeployment = Deployment<PrivateBountiesContract, DeployInput>;
+type BountyDeployment = Deployment<PrivateBountiesContract, void>;
 
 /** What a step put on chain, for the log. */
 interface LogDetail {
@@ -104,42 +87,6 @@ interface LogEntry extends LogDetail {
 
 /** Runs a step with the shared busy/error state, and logs how it went. */
 type Logged = (step: string, fn: () => Promise<LogDetail | void>) => Promise<boolean>;
-
-/** The test token's providers bundle, rebuilt with the bounty contract's. */
-function useTokenProviders(): TokenProviders | null {
-  const { providersFor } = useMidnightProviders();
-  const [tokenProviders, setTokenProviders] = useState<TokenProviders | null>(null);
-  useEffect(() => {
-    setTokenProviders(null);
-    if (!providersFor) return;
-    let cancelled = false;
-    providersFor<TokenCircuits>(TOKEN_ZK_ASSETS_PATH)
-      .then((p) => !cancelled && setTokenProviders(p))
-      .catch(() => !cancelled && setTokenProviders(null));
-    return () => {
-      cancelled = true;
-    };
-  }, [providersFor]);
-  return tokenProviders;
-}
-
-/** The test token's address on this network, kept in localStorage. */
-function useTokenAddress(networkId: string | null) {
-  const key = `${TOKEN_KEY_PREFIX}${networkId ?? "unknown"}`;
-  const [address, setAddress] = useState<string | null>(() => storage.get(key));
-  useEffect(() => setAddress(storage.get(key)), [key]);
-  return {
-    address,
-    remember: (a: string) => {
-      storage.set(key, a);
-      setAddress(a);
-    },
-    forget: () => {
-      storage.remove(key);
-      setAddress(null);
-    },
-  };
-}
 
 /** The results log, kept in localStorage so a reload doesn't lose it. */
 function useResultsLog() {
@@ -203,12 +150,11 @@ function useNow(): bigint {
 
 export function PrivateBountiesPanel() {
   useLocalProvingByDefault();
-  const tokenProviders = useTokenProviders();
   const log = useResultsLog();
-  const deployment = useDeployment<PrivateBountiesContract, DeployInput>({
-    deploy: (providers, { tokenAddress }) =>
+  const deployment = useDeployment<PrivateBountiesContract, void>({
+    deploy: (providers) =>
       log.record("deploy bounty contract", async () => {
-        const deployed = await deployPrivateBounties(providers, tokenColor(tokenAddress).bytes);
+        const deployed = await deployPrivateBounties(providers);
         const tx = deployed.contract.deployTxData.public;
         return { result: deployed, detail: { txId: tx.txId, blockHeight: tx.blockHeight, note: `contract ${deployed.address}` } };
       }),
@@ -219,7 +165,6 @@ export function PrivateBountiesPanel() {
       log.record("join contract", async () => ({ result: await joinPrivateBounties(providers, a), detail: { note: `contract ${a}` } })),
   });
   const { providers, contract, address, busy, error, run, networkId } = deployment;
-  const token = useTokenAddress(networkId);
   const { proving } = useMidnightProviders();
   const { wallets, selectedWalletKey } = useWallet();
   const now = useNow();
@@ -247,10 +192,6 @@ export function PrivateBountiesPanel() {
     };
   }, [providers, address, contract, state, busy]);
 
-  const colorHex = state ? toHex(state.rewardColor) : null;
-  // The contract's token, if it's the one this browser remembers (only then can it mint).
-  const tokenOk = token.address !== null && colorHex !== null && tokenColor(token.address).hex === colorHex;
-
   const logged: Logged = (step, fn) =>
     run(step, () => log.record(step, async () => ({ result: undefined, detail: (await fn()) ?? {} })));
 
@@ -259,7 +200,6 @@ export function PrivateBountiesPanel() {
     wallet: wallets.find((w) => w.key === selectedWalletKey)?.name ?? selectedWalletKey,
     proving: proving.mode === "local" ? `local proof server (${proving.proofServerUrl})` : "wallet",
     bountyContract: address,
-    tokenContract: token.address,
   };
 
   return (
@@ -270,11 +210,8 @@ export function PrivateBountiesPanel() {
         deployment={deployment}
         deployForm={
           <PosterSetup
-            tokenProviders={tokenProviders}
-            token={token}
             busy={busy}
-            logged={logged}
-            onDeploy={(input) => void deployment.deploy(input)}
+            onDeploy={() => void deployment.deploy()}
           />
         }
       />
@@ -283,29 +220,21 @@ export function PrivateBountiesPanel() {
         <>
           <WalletBalancesCard
             title="Your balances"
-            description="The reward token is shielded: only you can see your balance. A solver's payout shows up here once the wallet has synced."
-            labels={colorHex ? { [colorHex]: "Reward token" } : {}}
+            description="Rewards are paid in NIGHT, straight to the solver's wallet. A payout shows up here once the wallet has synced."
             refreshKey={busy}
           />
 
-          {state === null || colorHex === null ? (
+          {state === null ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" /> Loading the bounty board...
             </p>
           ) : (
             <>
-              <TokenCard
-                tokenProviders={tokenProviders}
-                tokenAddress={tokenOk ? token.address : null}
-                busy={busy}
-                logged={logged}
-              />
-              <PostCard deployment={deployment} state={state} colorHex={colorHex} now={now} logged={logged} />
+              <PostCard deployment={deployment} state={state} now={now} logged={logged} />
               <BoardCard
                 state={state}
                 ps={ps}
                 deployment={deployment}
-                colorHex={colorHex}
                 now={now}
                 logged={logged}
               />
@@ -350,138 +279,33 @@ function WalletProvingNote() {
   );
 }
 
-/** Deploy form: the test token first, then a bounty contract bound to its color. */
-function PosterSetup(props: {
-  tokenProviders: TokenProviders | null;
-  token: ReturnType<typeof useTokenAddress>;
-  busy: string | null;
-  logged: Logged;
-  onDeploy: (input: DeployInput) => void;
-}) {
-  const { tokenProviders, token, busy, logged, onDeploy } = props;
-  const [pasted, setPasted] = useState("");
-
+/** Deploy form: one contract. Posting is what moves NIGHT, so nothing else is needed first. */
+function PosterSetup({ busy, onDeploy }: { busy: string | null; onDeploy: () => void }) {
   return (
     <div className="flex flex-col gap-4 text-sm">
       <p className="text-muted-foreground">
         Solvers: paste the poster's contract address below to join. The poster deploys:
       </p>
-      <Section title="a. The reward token">
-        {token.address ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="break-all rounded bg-muted px-2 py-1">{token.address}</code>
-            <Button variant="ghost" size="sm" disabled={busy !== null} onClick={token.forget}>
-              Use another
-            </Button>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              disabled={busy !== null || !tokenProviders}
-              onClick={() =>
-                void logged("deploy test token", async () => {
-                  if (!tokenProviders) return;
-                  const a = await deployTestToken(tokenProviders);
-                  token.remember(a);
-                  return { note: `token ${a}` };
-                })
-              }
-            >
-              {busy === "deploy test token" && <Loader2 className="animate-spin" />}
-              Deploy test token
-            </Button>
-            <span className="text-muted-foreground">or use one deployed before:</span>
-            <Input
-              className="min-w-0 flex-1 font-mono"
-              placeholder="token contract address"
-              value={pasted}
-              onChange={(e) => setPasted(e.target.value)}
-              aria-label="Token contract address"
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!/^[0-9a-fA-F]{64}$/.test(pasted.trim())}
-              onClick={() => token.remember(pasted.trim().toLowerCase())}
-            >
-              Use it
-            </Button>
-          </div>
-        )}
-      </Section>
-      <Section title="b. A bounty contract that pays in it">
-        <div>
-          <Button disabled={busy !== null || !token.address} onClick={() => token.address && onDeploy({ tokenAddress: token.address })}>
-            {busy === "deploying" && <Loader2 className="animate-spin" />}
-            Deploy bounty contract
-          </Button>
-        </div>
-      </Section>
+      <div>
+        <Button disabled={busy !== null} onClick={onDeploy}>
+          {busy === "deploying" && <Loader2 className="animate-spin" />}
+          Deploy bounty contract
+        </Button>
+      </div>
     </div>
   );
 }
 
-function TokenCard(props: {
-  tokenProviders: TokenProviders | null;
-  tokenAddress: string | null;
-  busy: string | null;
-  logged: Logged;
-}) {
-  const { tokenProviders, tokenAddress, busy, logged } = props;
-  const [amount, setAmount] = useState("1000");
-  const parsed = parseAmount(amount);
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Reward tokens</CardTitle>
-        <CardDescription>
-          A test token with no value: anyone can mint it. Posters need some to fund rewards.
-          Solvers need none.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="text-sm">
-        {tokenAddress === null ? (
-          <p className="text-muted-foreground">
-            This browser doesn't know this contract's token address, so it can't mint here. Use the
-            browser that deployed it, or paste the address on the setup step.
-          </p>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              className="w-32"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              aria-label="Amount to mint"
-            />
-            <Button
-              disabled={busy !== null || !tokenProviders || parsed === null}
-              onClick={() =>
-                void logged("mint test tokens", async () => {
-                  if (!tokenProviders || parsed === null) return;
-                  const tx = await mintTestTokens(tokenProviders, tokenAddress, parsed);
-                  return { txId: tx.public.txId, blockHeight: tx.public.blockHeight, note: `minted ${parsed}` };
-                })
-              }
-            >
-              {busy === "mint test tokens" && <Loader2 className="animate-spin" />}
-              Mint to my wallet
-            </Button>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; colorHex: string; now: bigint; logged: Logged }) {
-  const { deployment, state, colorHex, now, logged } = props;
+function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; now: bigint; logged: Logged }) {
+  const { deployment, state, now, logged } = props;
+  const { connectedApi } = useWallet();
   const { providers, contract, address, busy } = deployment;
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
   const [answer, setAnswer] = useState("");
   const [reward, setReward] = useState("100");
   const [minutes, setMinutes] = useState("60");
-  const parsedReward = parseAmount(reward);
+  const parsedReward = parseNight(reward);
   const parsedMinutes = parseAmount(minutes);
   const textError = title === "" && details === "" ? null : listingError(title, details);
   const postedAt = postTime(Number(now) * 1000);
@@ -499,8 +323,8 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; c
         <CardDescription>
           The title and question are public. Only the answer's hash goes on chain, so use something
           long and hard to guess. The reward
-          is escrowed in the contract until someone proves they know the answer, or the deadline
-          passes and you take it back.
+          leaves your wallet as NIGHT and is held by the contract until someone proves they know the answer, or the deadline
+          passes and you take it back. Your wallet address and the amount are public.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
@@ -516,14 +340,14 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; c
         {termsError && (
           <p className="text-muted-foreground">
             {termsError}
-            {state && ` (this deployment needs a reward of at least ${state.minReward} and ${state.minWindow / 60n} minutes)`}
+            {state && ` (this deployment needs a reward of at least ${state.minReward / STAR_PER_NIGHT} NIGHT and ${state.minWindow / 60n} minutes)`}
           </p>
         )}
         <Input placeholder="The answer (up to 124 bytes)" value={answer} onChange={(e) => setAnswer(e.target.value)} aria-label="Answer" />
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2">
-            Reward
-            <Input className="w-28" value={reward} onChange={(e) => setReward(e.target.value)} aria-label="Reward" />
+            Reward in NIGHT
+            <Input className="w-28" value={reward} onChange={(e) => setReward(e.target.value)} aria-label="Reward in NIGHT" />
           </label>
           <label className="flex items-center gap-2">
             Deadline in minutes
@@ -533,7 +357,7 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; c
             disabled={busy !== null || !contract || !ready}
             onClick={() =>
               void logged("post bounty", async () => {
-                if (!contract || !providers || !address || parsedReward === null || deadline === null) return;
+                if (!contract || !providers || !address || !connectedApi || !deployment.networkId || parsedReward === null || deadline === null) return;
                 const { id, tx } = await postNewBounty(contract, providers, address, {
                   title,
                   details,
@@ -541,7 +365,7 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; c
                   reward: parsedReward,
                   deadline,
                   postedAt,
-                  colorHex,
+                  refundTo: await walletUserAddress(connectedApi, deployment.networkId),
                 });
                 setTitle("");
                 setDetails("");
@@ -549,7 +373,7 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; c
                 return {
                   txId: tx.public.txId,
                   blockHeight: tx.public.blockHeight,
-                  note: `bounty ${toHex(id).slice(0, 16)}…, reward ${parsedReward}, ${parsedMinutes} min`,
+                  note: `bounty ${toHex(id).slice(0, 16)}…, reward ${formatStar(parsedReward)}, ${parsedMinutes} min`,
                 };
               })
             }
@@ -567,11 +391,11 @@ function BoardCard(props: {
   state: Ledger;
   ps: PrivateBountiesPrivateState | null;
   deployment: BountyDeployment;
-  colorHex: string;
   now: bigint;
   logged: Logged;
 }) {
-  const { state, ps, deployment, colorHex, now, logged } = props;
+  const { state, ps, deployment, now, logged } = props;
+  const { connectedApi } = useWallet();
   const { providers, contract, address, busy } = deployment;
   const rows = address ? bountyViews(state, address, ps) : [];
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -584,7 +408,7 @@ function BoardCard(props: {
         <CardTitle>Bounties</CardTitle>
         <CardDescription>
           Every bounty on this contract, streamed from the indexer. Solving takes two transactions, a few minutes apart: a commitment to the answer, then
-          the proof checks your answer, encrypts it to the poster, and pays you the reward.
+          the proof checks your answer, encrypts it to the poster, and pays you the reward. Your wallet address and the amount are public.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">
@@ -601,7 +425,7 @@ function BoardCard(props: {
               {b.details && <p className="whitespace-pre-wrap text-muted-foreground">{b.details}</p>}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span className="font-medium">{STATUS_NAMES[b.status]}</span>
-                {b.reward !== null && <span>reward {b.reward.toString()}</span>}
+                <span>reward {formatStar(b.reward)}</span>
                 <span className="text-muted-foreground">{deadlineText(b, now)}</span>
                 {b.mine && <span className="text-muted-foreground">posted by you</span>}
               </div>
@@ -620,10 +444,11 @@ function BoardCard(props: {
                     title={submitError ?? undefined}
                     onClick={() =>
                       void logged("submit answer", async () => {
-                        if (!contract || !providers || !address) return;
-                        const tx = await submitAnswer(contract, providers, address, b.id, text, colorHex);
+                        if (!contract || !providers || !address || !connectedApi || !deployment.networkId) return;
+                        const to = await walletUserAddress(connectedApi, deployment.networkId);
+                        const tx = await submitAnswer(contract, providers, address, b.id, text, to);
                         setAnswers({ ...answers, [b.idHex]: "" });
-                        return { txId: tx.public.txId, blockHeight: tx.public.blockHeight, note: `bounty ${short}, zero-value coin` };
+                        return { txId: tx.public.txId, blockHeight: tx.public.blockHeight, note: `bounty ${short}` };
                       })
                     }
                   >
@@ -644,7 +469,7 @@ function BoardCard(props: {
                     onClick={() =>
                       void logged("refund", async () => {
                         if (!contract) return;
-                        const tx = await refund(contract, b.id, freshCoin(colorHex, 0n));
+                        const tx = await refund(contract, b.id);
                         return { txId: tx.public.txId, blockHeight: tx.public.blockHeight, note: `bounty ${short}` };
                       })
                     }
@@ -743,15 +568,6 @@ function ResultsCard(props: {
         </div>
       </CardContent>
     </Card>
-  );
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-2">
-      <span className="font-medium">{title}</span>
-      {children}
-    </div>
   );
 }
 

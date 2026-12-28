@@ -2,8 +2,7 @@
 //
 // Runs the real compiled bounty_preimage contract in memory (no network, no
 // proofs) through the Node test's flow (src/test/bounty_preimage.test.ts),
-// with the values the UI builds: the token color from tokenColor, fresh coins
-// from freshCoin (a zero-value one for the solver), answers from
+// with the values the UI builds: wallet addresses as the contract takes them, answers from
 // encodeAnswer, and the poster's per-bounty key from keys.ts. Each step
 // asserts on the ledger the board shows, and the panel's pure helpers are
 // checked against the circuit: posterPseudonym and bountyViews against the
@@ -45,7 +44,6 @@ import {
   postError,
   postTime,
   TITLE_MAX,
-  freshCoin,
   newPrivateState,
   parseAmount,
   postBounty,
@@ -54,10 +52,10 @@ import {
   refund,
   Status,
   submit,
-  tokenColor,
   type Action,
   type BountyView,
 } from "../midnight/private-bounties-api";
+import { NIGHT_COLOR } from "../lib/tokens";
 import { PROVING_KEY } from "../components/private-bounties-panel";
 
 type PS = PrivateBountiesPrivateState;
@@ -65,9 +63,8 @@ type PS = PrivateBountiesPrivateState;
 const POSTER_PK = "b0".repeat(32);
 const SOLVER_PK = "a0".repeat(32);
 const ADDRESS = sampleContractAddress();
-// The token would live at its own address; for the color it only has to be
-// some contract address.
-const COLOR = tokenColor(sampleContractAddress());
+const POSTER_WALLET = { bytes: new Uint8Array(32).fill(0xb1) };
+const SOLVER_WALLET = { bytes: new Uint8Array(32).fill(0xa1) };
 const REWARD = 100n;
 const TITLE = "Name the ship in the bottle";
 const DETAILS = "What was the ship in the bottle on the mantel called? One word, as on its label. ⛵";
@@ -87,7 +84,7 @@ class Board {
   // no minimum window by default. Ledger 9's constructor is async, hence create().
   static async create(poster: PS, minReward = 1n, minWindow = 0n): Promise<Board> {
     const b = new Board();
-    b.data = (await contract.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, minReward, minWindow, 60n)).currentContractState.data;
+    b.data = (await contract.initialState(createConstructorContext(poster, POSTER_PK), minReward, minWindow, 60n)).currentContractState.data;
     return b;
   }
   get ledger(): Ledger {
@@ -128,7 +125,7 @@ async function post(board: Board, poster: PS, answer = ANSWER, deadline = nowSec
   const id = pureCircuits.bountyIdFor(salt, poster.sk);
   const key = await posterKeyFor(poster.posterSeed!, ADDRESS, id);
   await board.call("postBounty", POSTER_PK, poster, (ctx) =>
-    c.postBounty(ctx, salt, freshCoin(COLOR.hex, REWARD), pureCircuits.posterPublicKey(key), pureCircuits.answerHash(encodeAnswer(answer)), deadline, TITLE, DETAILS, postTime()),
+    c.postBounty(ctx, salt, REWARD, POSTER_WALLET, pureCircuits.posterPublicKey(key), pureCircuits.answerHash(encodeAnswer(answer)), deadline, TITLE, DETAILS, postTime()),
   );
   return id;
 }
@@ -153,31 +150,30 @@ async function expectMirrors(
   const predicted = actionError(action, board.ledger, row(board, id, ps), board.time ?? nowSec(), answerText);
   const solverPs = answerText === undefined ? ps : { ...ps, answer: encodeAnswer(answerText) };
   const actual = await board.errorOf(action, pk, solverPs, (ctx) =>
-    action === "submit" ? c.submit(ctx, id, freshCoin(COLOR.hex, 0n), usableAt) : c.refund(ctx, id, freshCoin(COLOR.hex, 0n)),
+    action === "submit" ? c.submit(ctx, id, SOLVER_WALLET, usableAt) : c.refund(ctx, id),
   );
   board.time = undefined;
   if (predicted === null) expect(actual).toBeNull();
   else expect(actual).toContain(predicted);
 }
 
-/** Coin outputs of a call that pay `pk` exactly `value`. */
-function paid(res: CircuitResults<PS, unknown>, pk: string, value: bigint) {
-  return (res.context.callContext.currentZswapLocalState?.outputs ?? []).filter(
-    (o) => o.recipient.is_left && toHex(o.recipient.left.bytes) === pk && o.coinInfo.value === value,
-  );
+/** What a call paid out of the contract, and to which wallets. */
+function paid(res: CircuitResults<PS, unknown>) {
+  return [...res.context.callContext.currentQueryContext.effects.claimedUnshieldedSpends].map(([[token, to], amount]) => {
+    if (token.tag !== "unshielded" || token.raw !== NIGHT_COLOR || to.tag !== "user") throw new Error("paid something other than NIGHT to a wallet");
+    return { to: to.address, amount };
+  });
 }
 
 // Each circuit call runs the real contract, and the refund test waits out a
 // deadline, so these take seconds each; more on a busy machine.
 describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
-  it("constructs with the token color the UI derives, and decodes an empty board", async () => {
+  it("constructs, and decodes an empty board", async () => {
     const board = await Board.create(newPrivateState());
-    // The panel reads the color back as toHex(rewardColor): it must be the token's hex.
-    expect(toHex(board.ledger.rewardColor)).toBe(COLOR.hex);
     expect(bountyViews(board.ledger, ADDRESS, null)).toEqual([]);
   });
 
-  it("posts, solves with a zero-value coin, and lets only the poster decrypt", async () => {
+  it("posts, solves, and lets only the poster decrypt", async () => {
     const poster = newPrivateState();
     const solver = newPrivateState();
     const board = await Board.create(poster);
@@ -200,13 +196,11 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
     await expectMirrors(board, "submit", SOLVER_PK, solver, id, `  ${ANSWER}\n`);
     const usableAt = await commit(board, solver, id, ANSWER);
     const res = await board.call("submit", SOLVER_PK, { ...solver, answer: encodeAnswer(ANSWER) }, (ctx) =>
-      c.submit(ctx, id, freshCoin(COLOR.hex, 0n), usableAt),
+      c.submit(ctx, id, SOLVER_WALLET, usableAt),
     );
     board.time = undefined;
-    // One payout coin, worth exactly the reward, to the solver.
-    expect(paid(res, SOLVER_PK, REWARD)).toHaveLength(1);
-    // The listing keeps the reward after the payout empties the escrow.
-    expect(board.ledger.escrows.member(id)).toBe(false);
+    // One payment, of exactly the reward, to the wallet the solver named.
+    expect(paid(res)).toEqual([{ to: toHex(SOLVER_WALLET.bytes), amount: REWARD }]);
     expect(row(board, id, poster)).toMatchObject({ status: Status.SOLVED, reward: REWARD, mine: true });
     await expectMirrors(board, "submit", SOLVER_PK, newPrivateState(), id, ANSWER);
     await expectMirrors(board, "refund", POSTER_PK, poster, id);
@@ -218,7 +212,7 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
     await expect(readAnswer(board.ledger, ADDRESS, id, solver.posterSeed!)).rejects.toThrow(/doesn't match/);
   });
 
-  it("refunds the poster after the deadline, and nobody else", async () => {
+  it("refunds the poster's wallet after the deadline, whoever sends it", async () => {
     const poster = newPrivateState();
     const solver = newPrivateState();
     const board = await Board.create(poster);
@@ -229,8 +223,8 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
     await expectMirrors(board, "submit", SOLVER_PK, solver, id, ANSWER);
     await expectMirrors(board, "refund", SOLVER_PK, solver, id);
     await expectMirrors(board, "refund", POSTER_PK, poster, id);
-    const res = await board.call("refund", POSTER_PK, poster, (ctx) => c.refund(ctx, id, freshCoin(COLOR.hex, 0n)));
-    expect(paid(res, POSTER_PK, REWARD)).toHaveLength(1);
+    const res = await board.call("refund", SOLVER_PK, solver, (ctx) => c.refund(ctx, id));
+    expect(paid(res)).toEqual([{ to: toHex(POSTER_WALLET.bytes), amount: REWARD }]);
     expect(row(board, id, poster)).toMatchObject({ status: Status.REFUNDED, reward: REWARD });
     await expectMirrors(board, "refund", POSTER_PK, poster, id);
   });
@@ -310,7 +304,7 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
       const deadline = postedAt + window;
       const predicted = postError(board.ledger, reward, deadline, postedAt);
       const actual = await board.errorOf("postBounty", POSTER_PK, poster, (ctx) =>
-        c.postBounty(ctx, crypto.getRandomValues(new Uint8Array(32)), freshCoin(COLOR.hex, reward), pureCircuits.posterPublicKey(key),
+        c.postBounty(ctx, crypto.getRandomValues(new Uint8Array(32)), reward, POSTER_WALLET, pureCircuits.posterPublicKey(key),
           pureCircuits.answerHash(encodeAnswer(ANSWER)), deadline, TITLE, DETAILS, postedAt),
       );
       if (predicted === null) expect(actual).toBeNull();
@@ -392,7 +386,7 @@ describe("private-bounties circuit wrappers (types)", () => {
     expectTypeOf<Awaited<ReturnType<typeof postBounty>>>().toEqualTypeOf<
       FinalizedCallTxData<Contract, "postBounty">
     >();
-    expectTypeOf<Parameters<typeof postBounty>["length"]>().toEqualTypeOf<9>();
+    expectTypeOf<Parameters<typeof postBounty>["length"]>().toEqualTypeOf<10>();
     expectTypeOf<Awaited<ReturnType<typeof submit>>>().toEqualTypeOf<
       FinalizedCallTxData<Contract, "submit">
     >();
@@ -400,6 +394,6 @@ describe("private-bounties circuit wrappers (types)", () => {
     expectTypeOf<Awaited<ReturnType<typeof refund>>>().toEqualTypeOf<
       FinalizedCallTxData<Contract, "refund">
     >();
-    expectTypeOf<Parameters<typeof refund>["length"]>().toEqualTypeOf<3>();
+    expectTypeOf<Parameters<typeof refund>["length"]>().toEqualTypeOf<2>();
   });
 });

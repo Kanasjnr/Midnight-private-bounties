@@ -6,8 +6,8 @@ wallet, with the poster in one wallet account and the solver in another.
 
 | Who | Steps |
 |---|---|
-| Poster | deploy the test token → deploy a bounty contract → mint tokens → post a bounty (the wallet funds the reward) → decrypt the answer, or refund after the deadline |
-| Solver | join by address → submit the answer → receive the reward. No reward tokens needed, only DUST for fees |
+| Poster | deploy a bounty contract → post a bounty (the reward leaves the wallet as NIGHT) → decrypt the answer, or refund after the deadline |
+| Solver | join by address → submit the answer → receive the reward in NIGHT. Only DUST needed, for fees |
 
 Scaffolded by `npm run new:ui -- private-bounties --contract bounty_preimage
 --private-state persistent` from `templates/ui/`. See `AGENTS.md` next to this
@@ -16,18 +16,11 @@ verification checklist.
 
 ## What this UI adds on top of the scaffold
 
-- **Two contracts.** The UI was generated for `bounty_preimage`. The test
-  token is wired in `src/midnight/private-bounties-api.ts` with its own
-  `CompiledContract` and its own providers bundle
-  (`useMidnightProviders().providersFor("managed/test_token")`). `copy:zk`
-  serves both contracts' keys. The token address is kept in `localStorage`
-  per network, next to the bounty contract address the template remembers.
-- **Fresh coins as circuit arguments.** The DApp Connector can't list a
-  wallet's coins, and doesn't need to. The coin a circuit receives describes
-  the output the transaction creates for the contract, so the UI passes a
-  fresh coin (random nonce) and the wallet funds it while balancing. The
-  poster's reward is funded that way. The solver's coin is worth zero, so the
-  wallet adds only fees.
+- **Rewards in NIGHT.** `postBounty` takes the reward from the wallet that signs
+  it, and the wallet adds the NIGHT while balancing. The solver's and the
+  poster's wallet addresses come from the connected wallet
+  (`walletUserAddress`) and go in as circuit arguments. Both, and the amounts,
+  are public. The form takes whole NIGHT; the contract counts in STAR.
 - **Private state per wallet account and contract.** It holds an identity
   secret (the poster's pseudonym for each bounty is derived from it) and a
   poster seed (each bounty's encryption key is derived from it, see
@@ -42,12 +35,12 @@ verification checklist.
   stored on chain in the contract's `listings` map and shown on the board.
   Both are public. The contract sets no length limit, so the page does
   (`listingError`: 80 characters for the title, 1,000 for the question).
-  The listing also keeps the reward, so a solved or refunded bounty still
-  shows what it paid, and the post time (`postTime`: the browser's clock
+  The bounty keeps its reward, so a solved or refunded one still shows what it
+  paid, and the listing keeps the post time (`postTime`: the browser's clock
   minus a minute, rounded down to 5 minutes, which the contract checks against
   block time).
 - **Deploy-time minimums and bounty IDs.** The UI deploys with a minimum
-  reward of 10 and a minimum open window of 30 minutes (`MIN_REWARD`,
+  reward of 10 NIGHT and a minimum open window of 30 minutes (`MIN_REWARD`,
   `MIN_WINDOW`), and `postError` checks both before posting. A bounty's ID is
   derived from a fresh salt and the poster's secret (`bountyIdFor`), so a
   pending post can't be front-run with its own ID. See
@@ -94,8 +87,10 @@ isn't on Ledger 9 yet, so test on Preview.
 
 ## TODO: end-to-end verification with a wallet
 
-Partly run: the ticked items passed on Preview with 1AM on 2026-10-28 (see
-`spike/q6-wallet/RESULTS.md`). Everything below needs a human to approve wallet prompts. What *has* been
+Everything below needs a human to approve wallet prompts, and none of it has run
+since rewards moved to NIGHT (2026-12-28). The shielded-token version of this
+page passed most of it on Preview with 1AM (2026-10-28, see
+`spike/q6-wallet/RESULTS.md`). What *has* been
 verified is in `templates/ui/VERIFIED.md`, generated from this UI's
 `verification.json`. When you run these, tick them off. Once all pass, set
 `walletDeploy` and `walletCalls` to `verified` in `verification.json` (with the
@@ -105,28 +100,26 @@ Setup: `npm run proof:up` in `examples/private-bounties`, `npm run dev -w
 @midnight-ntwrk/example-private-bounties-ui`, and the network picker and
 both wallet accounts on Preview. The proving settings show **Local proof
 server** on a first visit. Account P posts, account S solves; both need DUST,
-and S needs nothing else.
+and P needs NIGHT for the rewards.
 
-- [x] **Unlock:** P connects and sets a passphrase; the panel appears.
+- [ ] **Unlock:** P connects and sets a passphrase; the panel appears.
 - [ ] A weak passphrase is refused with the policy reason.
-- [x] **Token:** P deploys the test token, then the bounty contract, then
-      mints 1,000 tokens. They show under "Your balances".
-- [x] **Post:** P posts a bounty with a reward of 100 and a 60-minute
-      deadline. The wallet funds the reward from the minted tokens; P's
-      balance drops by 100 and the board shows it OPEN, "posted by you".
-- [x] **Short deadline:** P posts a bounty with a short deadline (run with 20 minutes).
-- [x] **Join:** S joins by address (a second wallet, profile or account) and
+- [ ] **Deploy:** P deploys the bounty contract. It costs only DUST.
+- [ ] **Post:** P posts a bounty with a reward of 100 and a 60-minute
+      deadline. P's NIGHT balance drops by 100 and the board shows it OPEN, "posted by you".
+- [ ] **Short deadline:** P posts a bounty with a short deadline (run with 20 minutes).
+- [ ] **Join:** S joins by address (a second wallet, profile or account) and
       sets its own passphrase. The board shows both bounties, neither as S's.
-- [x] **Wrong answer:** S types a wrong answer; Solve stays disabled with
+- [ ] **Wrong answer:** S types a wrong answer; Solve stays disabled with
       "Wrong answer", and nothing is sent to the wallet.
-- [x] **Solve:** S solves the first bounty. One wallet approval; the board
-      shows it SOLVED, and S's balance gains exactly 100 once the wallet
-      syncs, though S held none of the token before.
-- [x] **Decrypt:** P decrypts and reads S's answer. S sees no decrypt button.
-- [x] **Refund:** once the short deadline passes, P refunds that bounty; P's
-      balance gains 100.
+- [ ] **Solve:** S solves the first bounty. Two wallet approvals, about seven
+      minutes apart; the board shows it SOLVED, and S's NIGHT balance gains
+      exactly 100 once the wallet syncs.
+- [ ] **Decrypt:** P decrypts and reads S's answer. S sees no decrypt button.
+- [ ] **Refund:** once the short deadline passes, P refunds that bounty; P's
+      NIGHT balance gains 100.
 - [ ] After the deadline, S's Solve is refused.
-- [x] **Re-join:** after switching accounts, P re-joins and can still refund and
+- [ ] **Re-join:** after switching accounts, P re-joins and can still refund and
       decrypt.
 - [ ] **Reload:** P reloads, unlocks with the same passphrase, and can still
       decrypt. A wrong passphrase is refused.
