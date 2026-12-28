@@ -3,23 +3,27 @@
 // reward once it's accepted; the poster reads applications, assigns, reviews
 // and refunds an unearned reward; the arbiter can overturn a rejection. Every
 // button is gated by workActionError, which mirrors the circuit's asserts.
-import { useMemo, useState, type ReactNode } from "react";
-import { toHex } from "@midnightntwrk/midnight-js-utils";
+import { useMemo, useState } from "react";
 import { generateSecretKey } from "nostr-tools/pure";
 import { useWallet } from "@/hooks/use-wallet";
+import { useDraftField, useFields } from "~/lib/drafts";
 import { dateTime, night, short, span } from "~/lib/format";
 import { workStatus } from "~/lib/items";
+import { webLink } from "~/lib/links";
+import { workProgress } from "~/lib/progress";
+import { send } from "~/lib/relays";
 import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
+import { constantStore, settledStore, useStore, type Settled } from "~/lib/store";
+import { applicationEvent, contactKey, inboxTag } from "~/midnight/chat";
+import { canBrowse } from "~/midnight/read-only";
 import {
   approve,
-  assign,
-  checkedPosterKey,
   claim,
   collect,
-  endsAt,
   contributorPseudonym,
+  endsAt,
+  landedWork,
   makeApplication,
-  openApplication,
   overturn,
   PLAN_MAX,
   readSubmission,
@@ -30,24 +34,23 @@ import {
   submitWork,
   workActionError,
   WorkStatus,
-  type OpenedApplication,
   type WorkAction,
   type WorkView,
 } from "~/midnight/work-api";
 import { href, type Route } from "~/router";
-import { Address, Paid, Refund, usePayout } from "~/components/money";
 import { useSession } from "~/session";
 import { useTx } from "~/tx";
+import { contactId } from "~/components/chat";
 import { Countdown } from "~/components/countdown";
-import { Loading } from "~/pages/board";
+import { Address, Paid, Refund, usePayout } from "~/components/money";
+import { ProgressLine } from "~/components/progress";
+import { Remember } from "~/components/remember";
+import { Remind } from "~/components/remind";
 import { Amount, Button, Chip, CopyButton, Facts, Field, Input, LinkButton, Panel, Prose, StatusText, Textarea, Visibility } from "~/components/ui";
-import { WalletGate } from "~/components/wallet-gate";
-import { canBrowse } from "~/midnight/read-only";
-import { ChatBox, contactId, contactPin, pinFor, useChannel, useInbox, whoIs, type Inbound } from "~/components/chat";
-import { applicationEvent, contactKey, inboxTag } from "~/midnight/chat";
-import { reachStore, send, type Reach } from "~/lib/relays";
-import { useLocalSet, useLocalValue } from "~/hooks/use-local-value";
-import { constantStore, promiseStore, useStore } from "~/lib/store";
+import { useCanAct, WalletGate } from "~/components/wallet-gate";
+import { Act, Section } from "~/components/work-act";
+import { Appeal, Applications, ArbiterTalk, introduce, PosterArbiterChat, PosterChat, PosterMessages, REASON_MAX, SafeLink, sendReason, ShareLink, UnsentReason, useContributorChannel, useMarks } from "~/components/work-talk";
+import { Loading } from "~/pages/board";
 
 export function WorkPage({ route }: { route: Extract<Route, { name: "work" }> }) {
   const { status } = useWallet();
@@ -57,14 +60,14 @@ export function WorkPage({ route }: { route: Extract<Route, { name: "work" }> })
   if (work.address !== route.address) {
     return (
       <div className="flex flex-col items-start gap-4 py-16">
-        <p className="m-0 text-lg text-muted">This work is on another board's reviewed-work contract, {short(route.address, 10, 8)}.</p>
-        <Button onClick={() => work.setAddress(route.address)}>{browsing && status !== "connected" ? "Open that contract" : "Join that contract"}</Button>
+        <p className="m-0 text-lg text-muted">This work is on another board, {short(route.address, 10, 8)}.</p>
+        <Button onClick={() => work.setAddress(route.address)}>{browsing && status !== "connected" ? "Open that board" : "Join that board"}</Button>
       </div>
     );
   }
-  if (!work.state) return <Loading what="Reading reviewed work from the indexer" error={work.joinError ?? work.stateError?.message ?? null} />;
+  if (!work.state) return <Loading what="Loading the work" error={work.joinError ?? work.stateError?.message ?? null} />;
   const v = work.views.find((w) => w.idHex === route.id);
-  if (!v) return <Note text="There's no work with this ID on this contract." action="Back to the board" to={href({ name: "board" })} />;
+  if (!v) return <Note text="There's no work with this ID on this board." action="Back to the board" to={href({ name: "board" })} />;
   return <WorkDetail v={v} />;
 }
 
@@ -76,19 +79,6 @@ function Note({ text, action, to }: { text: string; action: string; to: string }
     </div>
   );
 }
-
-const ACTION_LABELS: Record<WorkAction, string> = {
-  claim: "Taking the work",
-  assign: "Assigning work",
-  release: "Giving notice",
-  submit: "Submitting work",
-  approve: "Accepting the work",
-  reject: "Rejecting work",
-  overturn: "Overturning the rejection",
-  reopen: "Reopening work",
-  collect: "Claiming the reward",
-  refund: "Refunding the reward",
-};
 
 function WorkDetail({ v }: { v: WorkView }) {
   const { work, now, hidden, addressText } = useSession();
@@ -103,8 +93,8 @@ function WorkDetail({ v }: { v: WorkView }) {
   return (
     <div className="flex flex-col gap-6">
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm text-muted">
-        <a href={href(v.mine || v.assignedToMe ? { name: "mine" } : { name: "board" })} className="text-muted no-underline hover:text-fg">
-          {v.mine || v.assignedToMe ? "My bounties" : "Bounties"}
+        <a href={href(role !== "visitor" ? { name: "mine" } : { name: "board" })} className="text-muted no-underline hover:text-fg">
+          {role !== "visitor" ? "My bounties" : "Bounties"}
         </a>
         <span aria-hidden="true">/</span>
         <span className="truncate text-fg-2">{title}</span>
@@ -125,28 +115,18 @@ function WorkDetail({ v }: { v: WorkView }) {
             )}
           </header>
 
+          <ProgressLine p={workProgress(v, now)} />
+
           {role === "poster" && <PosterActions v={v} />}
           {role === "contributor" && <ContributorActions v={v} />}
-          {role === "arbiter" && v.status === WorkStatus.REJECTED && (
-            <Section title="The contributor's work wasn't accepted">
-              <p className="m-0 text-muted">
-                You can overturn the rejection until <Countdown deadline={v.until} before="the appeal window ends, in" after="the appeal window ended" />. Then the
-                contributor can claim the reward.
-              </p>
-              <div>
-                <Act v={v} a="overturn" label="Overturn the rejection" call={() => overturn(contract!, v)} />
-              </div>
-            </Section>
-          )}
+          {role === "arbiter" && <ArbiterActions v={v} />}
           {role === "visitor" && <VisitorActions v={v} />}
           {role !== "poster" && contract && err("refund") === null && <WorkRefund v={v} mine={false} />}
 
-          {err("reopen") === null && (
-            <Section title={v.status === WorkStatus.ASSIGNED ? "The delivery window has run out" : "The appeal window has run out"}>
+          {contract && err("reopen") === null && (
+            <Section title={v.status === WorkStatus.ASSIGNED ? "The time to deliver has run out" : "The time to appeal has run out"}>
               <p className="m-0 text-muted">Anyone can reopen it, so someone else can take it on.</p>
-              <div>
-                <Act v={v} a="reopen" variant="ghost" label="Reopen it" call={() => reopen(contract!, v)} />
-              </div>
+              <Act v={v} a="reopen" variant="ghost" label="Reopen it" call={() => reopen(contract, v)} />
             </Section>
           )}
         </article>
@@ -177,7 +157,7 @@ function WorkDetail({ v }: { v: WorkView }) {
             <h2 className="m-0 text-[15px] font-semibold">Who sees what</h2>
             <Visibility
               pub="The terms, the status, a fresh pseudonym for whoever is assigned, the poster's wallet address, and, once it's claimed, the wallet that was paid"
-              priv="Who applied, what they told the poster, and the submitted link. Only the poster can read it"
+              priv={`Who applied, what they told the poster, and the delivered link. Only the poster can read it${t.hasArbiter ? ", and the arbiter if the contributor asks them to step in" : ""}`}
             />
           </section>
           {!v.mine && (
@@ -194,73 +174,131 @@ function WorkDetail({ v }: { v: WorkView }) {
   );
 }
 
-/** A button for one contract call, disabled with the circuit's reason when it would fail. */
-function Act({ v, a, label, call, variant = "primary" }: { v: WorkView; a: WorkAction; label: string; call: () => Promise<unknown>; variant?: "primary" | "ghost" }) {
-  const { work, now, run, deployment } = useSession();
-  const e = work.state ? workActionError(a, work.state, v, now) : "Not loaded";
-  const title = cleanTitle(v.title) || "Untitled";
+/** What this browser remembers of the work this account delivered. The link is sealed with its keys. */
+function useDelivered(v: WorkView) {
+  const { draft, work } = useSession();
+  const d = draft(`sent:${work.address}:${v.idHex}`);
+  const f = useFields(d);
+  return {
+    link: f.link ?? "",
+    /** Delivered in the latest turn they had at it, not an earlier one. */
+    delivered: f.link !== undefined && f.link !== "" && f.until === f.seen,
+    /** Notes which turn is on, by when it's due. */
+    turn: () => {
+      const until = String(v.until);
+      if (v.status === WorkStatus.ASSIGNED && f.seen !== until) d.set({ seen: until });
+    },
+    sent: (link: string, until: bigint) => d.set({ link, until: String(until), seen: String(until) }),
+  };
+}
+
+function NoArbiter({ v }: { v: WorkView }) {
+  if (v.terms.hasArbiter) return null;
   return (
-    <Button
-      size="lg"
-      variant={variant}
-      disabled={e !== null || deployment.busy !== null || !work.contract}
-      busy={deployment.busy === ACTION_LABELS[a]}
-      title={e ?? undefined}
-      onClick={() => void run(ACTION_LABELS[a], title, call, { href: () => href({ name: "work", address: work.address!, id: v.idHex }) })}
-    >
-      {label}
-    </Button>
+    <p className="m-0 text-sm text-warn">
+      This work has no arbiter. The poster can read what you deliver and still say no, and then you aren't paid and can't appeal. Take it on
+      if you trust them, or ask them about it first.
+    </p>
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-3">
-      <h2 className="m-0 text-lg font-semibold">{title}</h2>
-      {children}
-    </section>
-  );
-}
-
-/** Anyone who isn't the poster or assigned: take it on, or apply for it. */
+/** Anyone who isn't the poster or assigned now: take it, apply for it, or see what became of their try. */
 function VisitorActions({ v }: { v: WorkView }) {
-  const { work, now } = useSession();
+  const { work, now, applied, worked } = useSession();
+  const canAct = useCanAct();
+  const introduced = useMarks("introduced");
   const state = work.state!;
+  const mark = `${work.address}:${v.idHex}`;
+  const had = worked.set.has(mark);
+  const did = canAct && (had || applied.set.has(mark));
+  const messages = did && (
+    <Section title="Messages">
+      <p className="m-0 text-muted">With the poster, encrypted so only the two of you can read it.</p>
+      <PosterChat v={v} />
+    </Section>
+  );
+  const lost = canAct && had && <LostWork v={v} />;
   if (v.status !== WorkStatus.OPEN) {
-    return <Panel className="px-5 py-4 text-muted">{v.status === WorkStatus.PAID ? "Someone delivered it and was paid." : v.status === WorkStatus.REFUNDED ? "Nobody earned it in time, and the reward was refunded to the poster." : "Someone is working on it."}</Panel>;
+    const text =
+      v.status === WorkStatus.PAID
+        ? "Someone else delivered it and was paid."
+        : v.status === WorkStatus.REFUNDED
+          ? "Nobody earned it in time, and the reward was refunded to the poster."
+          : did && !had
+            ? "The poster picked someone else this time. If it's reopened, you can be picked then."
+            : "Someone is working on it.";
+    return (
+      <>
+        {lost}
+        <Panel className="px-5 py-4 text-muted">{text}</Panel>
+        {messages}
+      </>
+    );
   }
   // Past the final deadline: the refund above is all that's left to do.
-  if (workActionError("refund", state, v, now) === null) return null;
+  if (workActionError("refund", state, v, now) === null) return <>{lost}{messages}</>;
   if (v.terms.firstToClaim) {
-    const e = workActionError("claim", state, v, now);
+    const take = async () => {
+      const out = await claim(work.contract!, v, now);
+      // Lets the poster write to them. If no relay takes it, their first message does the same.
+      const ps = work.ps;
+      if (ps && work.address) void introduce(v, work.address, ps.sk, state.works.lookup(v.id).posterPk).then(() => introduced.add(mark), () => {});
+      return out;
+    };
     return (
-      <WalletGate doing="take this work">
-      <Section title="Take this work">
-        <p className="m-0 text-muted">
-          Taking it gives you {span(v.terms.deliveryWindow)} to deliver, and nobody else can take it meanwhile. The poster can release
-          it before you submit, so check in with them if the description asks you to.
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
-          <Act v={v} a="claim" label="Take this work" call={() => claim(work.contract!, v, now)} />
-          {e && <span className="text-sm text-muted">{e}</span>}
-        </div>
-      </Section>
-      </WalletGate>
+      <>
+        {lost}
+        <WalletGate doing="take this work">
+          <Section title={had ? "Take it again" : "Take this work"}>
+            <p className="m-0 text-muted">
+              Taking it gives you {span(v.terms.deliveryWindow)} to deliver, and nobody else can take it meanwhile. The poster can cut that
+              short with notice, so check in with them if the description asks you to.
+            </p>
+            <NoArbiter v={v} />
+            <Act v={v} a="claim" label="Take this work" call={take} onDone={() => worked.add(mark)} />
+          </Section>
+        </WalletGate>
+        {messages}
+      </>
     );
   }
   return (
-    <WalletGate doing="apply">
-      <ApplyForm v={v} />
-    </WalletGate>
+    <>
+      {lost}
+      <WalletGate doing="apply">
+        <ApplyForm v={v} had={had} />
+      </WalletGate>
+      {messages}
+    </>
   );
 }
 
-function ApplyForm({ v }: { v: WorkView }) {
-  const { work, network } = useSession();
-  const applied = useLocalSet(`private-bounties-app:applied:${network}`);
-  const [plan, setPlan] = useState("");
-  const [name, setName] = useState("");
-  const [links, setLinks] = useState("");
+/** They had it, and don't any more. The chain clears who had it, so this is from what this browser saw. */
+function LostWork({ v }: { v: WorkView }) {
+  const { link, delivered } = useDelivered(v);
+  return (
+    <Panel tone="warn" className="flex flex-col gap-2 px-5 py-4">
+      <span className="text-lg font-semibold">{delivered ? "Your work wasn't accepted" : "This work isn't yours any more"}</span>
+      <span className="text-fg-2">
+        {delivered
+          ? "You delivered it, and the poster didn't accept it, so the reward wasn't paid. If they gave a reason, it's in your messages below."
+          : "Your time to deliver ran out, and it was reopened for others."}
+      </span>
+      {delivered && (
+        <span className="flex flex-wrap items-baseline gap-2 text-sm text-muted">
+          You sent <SafeLink text={link} />
+        </span>
+      )}
+    </Panel>
+  );
+}
+
+function ApplyForm({ v, had }: { v: WorkView; had: boolean }) {
+  const { work, applied, draft } = useSession();
+  const d = draft(`apply:${work.address}:${v.idHex}`);
+  const [plan, setPlan] = useDraftField(d, "plan", "");
+  const [name, setName] = useDraftField(d, "name", "");
+  const [links, setLinks] = useDraftField(d, "links", "");
   const [code, setCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -282,6 +320,7 @@ function ApplyForm({ v }: { v: WorkView }) {
       await send(applicationEvent(await inboxTag(work.address, v.id), made, generateSecretKey()));
       applied.add(mark);
       setAgain(false);
+      d.clear();
     } catch (err: unknown) {
       setFailed(err instanceof Error ? err.message : String(err));
     } finally {
@@ -291,12 +330,12 @@ function ApplyForm({ v }: { v: WorkView }) {
 
   if (sent) {
     return (
-      <Section title="You applied">
+      <Section title={had ? "Try again?" : "You applied"}>
         <p className="m-0 text-muted">
-          The poster sees your application on their page. If they pick you, this page shows it as yours to deliver. Talk to them
-          here meanwhile: only the two of you can read it.
+          {had
+            ? "It's open again, so the poster can pick you or someone else. You can send a new plan."
+            : "The poster sees your application on their page. If they pick you, this page shows it as yours to deliver."}
         </p>
-        <PosterChat v={v} />
         <div className="flex flex-wrap items-center gap-4">
           <Button variant="quiet" onClick={() => setAgain(true)}>
             Send a new application
@@ -316,8 +355,9 @@ function ApplyForm({ v }: { v: WorkView }) {
     <Section title="Apply">
       <p className="m-0 text-muted">
         The poster picks who works on it. Your application goes straight to them, encrypted so only they can read it, and opens a
-        private chat with them. If they pick you, it shows up here as yours to deliver.
+        private chat with them. Applying is free.
       </p>
+      <NoArbiter v={v} />
       <form
         className="flex flex-col gap-4"
         onSubmit={(e) => {
@@ -343,6 +383,7 @@ function ApplyForm({ v }: { v: WorkView }) {
           <Button type="submit" size="lg" disabled={!plan.trim() || tooLong || !ps} busy={busy}>
             Send my application
           </Button>
+          {!plan.trim() && <span className="text-sm text-muted">Write your plan first</span>}
           {again && (
             <Button variant="quiet" onClick={() => setAgain(false)}>
               Cancel
@@ -350,7 +391,7 @@ function ApplyForm({ v }: { v: WorkView }) {
           )}
         </div>
         {failed && (
-          <div className="flex flex-col gap-2">
+          <div role="alert" className="flex flex-col gap-2">
             <p className="m-0 text-sm text-bad">{failed}</p>
             {code && (
               <span className="flex items-center gap-1 text-sm text-muted">
@@ -365,118 +406,171 @@ function ApplyForm({ v }: { v: WorkView }) {
   );
 }
 
-/** The applicant's or contributor's chat with the poster. In first-to-claim work, the first message also introduces them. */
-function PosterChat({ v, introduce = false }: { v: WorkView; introduce?: boolean }) {
-  const { work, network } = useSession();
-  const introduced = useLocalSet(`private-bounties-app:introduced:${network}`);
-  const ps = work.ps;
-  const address = work.address;
-  const mine = useStore(
-    useMemo(() => (ps && address ? promiseStore(() => contactKey(ps.sk, address, v.id)) : constantStore<bigint | null>(null)), [ps, address, v.idHex]),
-  );
-  const posterPk = work.state ? work.state.works.lookup(v.id).posterPk : null;
-  const ch = useChannel(mine, posterPk, v.id);
-  if (!ch) return <span className="text-sm text-faint">Opening the chat…</span>;
-  const mark = `${address}:${v.idHex}`;
-  const intro =
-    introduce && ps && address && posterPk && mine !== null && !introduced.set.has(mark)
-      ? async () => {
-          const pseudonym = contributorPseudonym(address, v.id, ps.sk);
-          const code = await makeApplication(v, posterPk, { pseudonym, plan: "", name: "", links: [] }, mine);
-          await send(applicationEvent(await inboxTag(address, v.id), code, generateSecretKey()));
-          introduced.add(mark);
-        }
-      : undefined;
-  return <ChatBox ch={ch} other="the poster" beforeSend={intro} />;
-}
-
 function ContributorActions({ v }: { v: WorkView }) {
+  const { work, worked } = useSession();
+  const { link, turn } = useDelivered(v);
+  const mark = `${work.address}:${v.idHex}`;
   return (
     <>
+      <Remember
+        note={() => {
+          if (!worked.set.has(mark)) worked.add(mark);
+          turn();
+        }}
+      />
       <ContributorSteps v={v} />
+      {v.status === WorkStatus.REJECTED && (
+        <Section title="Ask the arbiter">
+          <Appeal key={link} v={v} sentLink={link} />
+        </Section>
+      )}
       <Section title="Messages">
         <p className="m-0 text-muted">With the poster, encrypted so only the two of you can read it.</p>
-        <PosterChat v={v} introduce={v.terms.firstToClaim} />
+        <PosterChat v={v} />
       </Section>
     </>
   );
 }
 
+function YouSent({ link }: { link: string }) {
+  if (!link) return null;
+  return (
+    <span className="flex flex-wrap items-baseline gap-2 text-sm text-muted">
+      You delivered <SafeLink text={link} />
+    </span>
+  );
+}
+
 function ContributorSteps({ v }: { v: WorkView }) {
-  const { work, now, nightAddress } = useSession();
+  const { work, now, nightAddress, draft } = useSession();
   const payout = usePayout();
   const tx = useTx();
-  const [link, setLink] = useState("");
+  const d = draft(`deliver:${work.address}:${v.idHex}`);
+  const [link, setLink] = useDraftField(d, "link", "");
+  const mine = useDelivered(v);
   const bytes = new TextEncoder().encode(link.trim()).length;
+  const title = cleanTitle(v.title) || "Untitled";
 
   if (v.status === WorkStatus.ASSIGNED) {
+    const problem = !link.trim() ? "Add the link first" : bytes > 124 ? "That's too long: a link has to fit in 124 bytes" : webLink(link) === null ? "It has to be a full link, starting with https://" : null;
     return (
       <Section title="Deliver">
         <p className="m-0 text-muted">
-          It's yours: <Countdown deadline={endsAt(v)} before="deliver within" after="the delivery window ended" />.{v.notice !== null && " The poster cut this short: after that, anyone can reopen it."} Submit a link to the work. It's encrypted
-          so only the poster can read it, and their review window starts when it lands.
+          It's yours: <Countdown deadline={endsAt(v)} before="deliver within" after="the time to deliver ended" />.{v.notice !== null && " The poster cut this short: after that, anyone can reopen it."} Send
+          a link to the work. It's encrypted so only the poster can read it, and their review time starts when it lands.
         </p>
+        <Remind id={v.idHex} at={endsAt(v)} title={`Deliver: ${title}`} />
         {endsAt(v) > now && endsAt(v) - now < 600n && (
           <p role="alert" className="m-0 text-sm text-warn">
-            Very little time is left. If your submission lands after the window ends, it doesn't count, but the poster may still be able to read the link.
+            Very little time is left. If your work lands after the time ends, it doesn't count, but the poster may still be able to read the link.
           </p>
         )}
         <Field id="link" label="Link to the work" aside={`${bytes}/124 bytes`}>
-          <Input id="link" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://github.com/…/pull/42" />
+          <Input id="link" type="url" inputMode="url" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://github.com/…/pull/42" />
         </Field>
-        <div>
-          <Act v={v} a="submit" label="Submit" call={() => submitWork(work.contract!, work.providers!, work.address!, v, link, () => tx.report("resending"))} />
-        </div>
-        {bytes > 124 && <p className="m-0 text-sm text-warn">That's too long: a link has to fit in 124 bytes.</p>}
+        <p className="m-0 text-sm text-muted">Check that it opens for someone who isn't signed in as you. You can't change it after you send it.</p>
+        <NoArbiter v={v} />
+        <Act
+          v={v}
+          a="submit"
+          label="Deliver the work"
+          missing={problem}
+          call={() => submitWork(work.contract!, work.providers!, work.address!, v, link, () => tx.report("resending"))}
+          onDone={() => {
+            mine.sent(link.trim(), v.until);
+            d.clear();
+          }}
+        />
       </Section>
     );
   }
   if (v.status === WorkStatus.SUBMITTED || v.status === WorkStatus.APPROVED) {
     const ready = workActionError("collect", work.state!, v, now) === null;
-    const late = now >= v.until + work.state!.collectWindow;
+    const claimBy = v.until + work.state!.collectWindow;
+    const late = now >= claimBy;
     return (
       <Section title={late ? "Too late to claim" : v.status === WorkStatus.APPROVED ? "Your work was accepted" : ready ? "The review time is over" : "In review"}>
         <p className="m-0 text-muted">
           {late ? (
             "The time to claim the reward has passed, so it can only go back to the poster."
           ) : v.status === WorkStatus.APPROVED ? (
-            "The poster accepted it, so the reward is yours."
+            "The reward is yours to claim."
           ) : ready ? (
-            "The poster didn't answer in time, so the reward is yours."
+            "The poster didn't answer in time, so the reward is yours to claim."
           ) : (
             <>
               The poster has <Countdown deadline={v.until} before="" after="no time left" /> to accept or reject it. If they don't answer by {dateTime(v.until)}, you can claim the reward anyway.
             </>
           )}
         </p>
-        <div>
-          <Act v={v} a="collect" label={`Claim ${night(v.reward)} NIGHT`} call={() => payout(v.idHex, (to) => collect(work.contract!, v, to, () => tx.report("resending")))} />
-        </div>
-        {!late && <p className="m-0 text-sm text-muted">
-          {ready ? (
-            <>
-              Goes to your connected wallet. {nightAddress && <Address text={nightAddress} />} The payment is public: anyone can see this address and the amount. Claim before{" "}
-              {dateTime(v.until + work.state!.collectWindow)}, or it can be refunded to the poster.
-            </>
-          ) : (
-            "Unlocks when the poster accepts your work."
-          )}
-        </p>}
+        <YouSent link={mine.link} />
+        {ready ? (
+          <>
+            <Act v={v} a="collect" label={`Claim ${night(v.reward)} NIGHT`} call={() => payout(v.idHex, (to) => collect(work.contract!, v, to, () => tx.report("resending")))} />
+            <p className="m-0 text-sm text-muted">
+              Goes to your connected wallet. {nightAddress && <Address text={nightAddress} />} The payment is public: anyone can see this address and the amount. Claim before {dateTime(claimBy)}, or it can
+              be refunded to the poster.
+            </p>
+            <Remind id={v.idHex} at={claimBy} title={`Last day to claim the reward: ${title}`} />
+          </>
+        ) : (
+          !late && <Remind id={v.idHex} at={v.until} title={`Claim the reward: ${title}`} />
+        )}
       </Section>
     );
   }
   if (v.status === WorkStatus.REJECTED) {
     return (
-      <Section title="Not accepted">
+      <Section title="Your work wasn't accepted">
         <p className="m-0 text-muted">
-          The arbiter can overturn the rejection until <Countdown deadline={v.until} before="the appeal ends, in" after="the appeal ended" />. If they do, you can
-          claim the reward.
+          If the poster gave a reason, it's in your messages below. The arbiter can overturn this until <Countdown deadline={v.until} before="the appeal ends, in" after="the appeal ended" />. If they do, you
+          can claim the reward.
         </p>
+        <YouSent link={mine.link} />
       </Section>
     );
   }
   if (v.status === WorkStatus.PAID) return <Paid title="You were paid for this work" idHex={v.idHex} reward={v.reward} />;
   return <Panel className="px-5 py-4 text-fg-2">This work is closed, and the reward was refunded to the poster.</Panel>;
+}
+
+function ArbiterActions({ v }: { v: WorkView }) {
+  const { work, now } = useSession();
+  const [sure, setSure] = useState(false);
+  if (v.status !== WorkStatus.REJECTED) {
+    return (
+      <Panel className="px-5 py-4 text-muted">
+        {v.status === WorkStatus.PAID || v.status === WorkStatus.REFUNDED ? "This one is closed." : v.status === WorkStatus.APPROVED ? "The work is accepted, so there's nothing left for you to decide." : "You're the arbiter here. There's nothing to decide unless the poster rejects someone's work: you'll see it here and in the bell."}
+      </Panel>
+    );
+  }
+  return (
+    <>
+      <Section title="The poster rejected this work">
+        <p className="m-0 text-muted">
+          You can overturn it for <Countdown deadline={v.until} before="another" after="no time left: it ended" />. Then the contributor can claim the {night(v.reward)} NIGHT. If you
+          do nothing, the rejection stands.
+        </p>
+        <Remind id={v.idHex} at={v.until} title={`Decide the appeal: ${cleanTitle(v.title) || "Untitled"}`} />
+      </Section>
+      <ArbiterTalk v={v} />
+      {sure ? (
+        <Section title="Overturn the rejection?">
+          <p className="m-0 text-muted">The contributor gets the {night(v.reward)} NIGHT, and it can't be undone.</p>
+          <Act v={v} a="overturn" label={`Overturn and release ${night(v.reward)} NIGHT`} call={() => overturn(work.contract!, v)} />
+          <Button variant="quiet" className="self-start" onClick={() => setSure(false)}>
+            Not yet
+          </Button>
+        </Section>
+      ) : (
+        <div>
+          <Button size="lg" variant="ghost" disabled={!work.state || workActionError("overturn", work.state, v, now) !== null} onClick={() => setSure(true)}>
+            Overturn the rejection
+          </Button>
+        </div>
+      )}
+    </>
+  );
 }
 
 function WorkRefund({ v, mine }: { v: WorkView; mine: boolean }) {
@@ -491,6 +585,7 @@ function WorkRefund({ v, mine }: { v: WorkView; mine: boolean }) {
       title={cleanTitle(v.title) || "Untitled"}
       disabled={!work.contract}
       onRefund={() => refundWork(work.contract!, v)}
+      landed={work.providers && work.address ? () => landedWork(work.providers!, work.address!, v.idHex, (w) => w.status === WorkStatus.REFUNDED) : undefined}
     />
   );
 }
@@ -500,11 +595,14 @@ function PosterActions({ v }: { v: WorkView }) {
   const state = work.state!;
   const contract = work.contract!;
   const canRefund = workActionError("refund", state, v, now) === null;
+  const collectBy = v.until + state.collectWindow;
 
   const taking = v.status === WorkStatus.OPEN && !v.terms.firstToClaim && workActionError("assign", state, v, now) === null;
   return (
     <>
-      {taking ? <Applications v={v} /> : <PosterMessages v={v} />}
+      <UnsentReason v={v} />
+      {v.status === WorkStatus.SUBMITTED && <Review key={String(v.until)} v={v} />}
+      {taking && <Applications v={v} />}
       {v.status === WorkStatus.OPEN && v.terms.firstToClaim && !canRefund && (
         <Section title="Waiting for someone to take it">
           <p className="m-0 text-muted">The first person to take it gets {span(v.terms.deliveryWindow)} to deliver.</p>
@@ -514,24 +612,20 @@ function PosterActions({ v }: { v: WorkView }) {
       {v.status === WorkStatus.ASSIGNED && (
         <Section title="Someone is working on it">
           <p className="m-0 text-muted">
-            Assigned to <span className="font-mono text-fg-2">{short(toHex(state.works.lookup(v.id).contributor), 6, 4)}</span>, a pseudonym for this bounty
-            only. <Countdown deadline={endsAt(v)} before="They have" after="Their window ended" />
+            Assigned to <span className="font-mono text-fg-2">{short(v.contributor ?? "", 6, 4)}</span>, a pseudonym for this bounty only.{" "}
+            <Countdown deadline={endsAt(v)} before="They have" after="Their time ended" />
             {v.terms.firstToClaim && v.notice !== null && ". You gave notice: after that, anyone can reopen it."}
             {v.terms.firstToClaim && v.notice === null && ". If it's going nowhere you can cut it short: they keep at least " + span(state.slack) + " to deliver, then anyone can reopen it."}
           </p>
-          {v.terms.firstToClaim && v.notice === null && (
-            <div>
-              <Act v={v} a="release" variant="ghost" label="Give notice" call={() => release(contract, v, state, now)} />
-            </div>
-          )}
+          {v.terms.firstToClaim && v.notice === null && <Act v={v} a="release" variant="ghost" label="Give notice" call={() => release(contract, v, state, now)} />}
         </Section>
       )}
-      {v.status === WorkStatus.SUBMITTED && <Review v={v} />}
       {(v.status === WorkStatus.APPROVED || (v.status === WorkStatus.SUBMITTED && now >= v.until)) && !canRefund && (
         <Section title="Waiting for the contributor to claim the reward">
           <p className="m-0 text-muted">
-            The payment to their wallet will be public. If they never claim it, it can be refunded to you after {dateTime(v.until + state.collectWindow)}.
+            The payment to their wallet will be public. If they never claim it, it can be refunded to you after {dateTime(collectBy)}.
           </p>
+          <Remind id={v.idHex} at={collectBy} title={`Refund an unclaimed reward: ${cleanTitle(v.title) || "Untitled"}`} />
         </Section>
       )}
       {v.status === WorkStatus.REJECTED && (
@@ -539,9 +633,11 @@ function PosterActions({ v }: { v: WorkView }) {
           <p className="m-0 text-muted">
             The arbiter can overturn it until <Countdown deadline={v.until} before="the appeal ends, in" after="the appeal ended" />. After that anyone can reopen it.
           </p>
+          <PosterArbiterChat v={v} />
         </Section>
       )}
       {canRefund && <WorkRefund v={v} mine />}
+      {!taking && <PosterMessages v={v} />}
       {v.status === WorkStatus.REFUNDED && (
         <Panel className="px-5 py-4 text-muted">
           {night(v.reward)} NIGHT is back in the wallet you posted from. <Address text={addressText(v.refundTo)} />
@@ -552,238 +648,109 @@ function PosterActions({ v }: { v: WorkView }) {
   );
 }
 
-function ShareLink({ v }: { v: WorkView }) {
-  const { work } = useSession();
-  const link = `${window.location.origin}${window.location.pathname}${href({ name: "work", address: work.address!, id: v.idHex })}`;
-  return (
-    <div className="flex items-center gap-2 text-sm">
-      <span className="text-muted">Link to share</span>
-      <CopyButton text={link} label="Copy link to share" />
-    </div>
-  );
-}
-
-/** The poster's key for this bounty, checked against the one it was posted with. */
-function usePosterKey(v: WorkView): bigint | null {
-  const { work } = useSession();
+/** Read the work, then accept it or say why not. Both ask once more, because neither can be taken back. */
+function Review({ v }: { v: WorkView }) {
+  const { work, now, draft } = useSession();
+  const [step, setStep] = useState<"look" | "accept" | "reject">("look");
+  const [opened, setOpened] = useState(false);
+  const inWindow = now < v.until;
   const { state, address } = work;
   const seed = work.ps?.posterSeed;
-  return useStore(
-    useMemo(
-      () => (state && address && seed ? promiseStore(() => checkedPosterKey(state, address, v.id, seed)) : constantStore<bigint | null>(null)),
-      // The bounty's poster key never changes once posted.
-      [address, seed, v.idHex],
-    ),
+  // Each delivery replaces the one before, and has its own review time.
+  const store = useMemo(
+    () => (state && address && seed ? settledStore(() => readSubmission(state, address, v.id, seed)) : constantStore<Settled<string>>({ value: null, error: null, pending: !work.ps })),
+    [address, seed, v.idHex, v.until],
   );
-}
+  const link = useStore(store);
+  const reason = draft(`reason:${v.idHex}`);
+  const [why, setWhy] = useDraftField(reason, "text", "");
+  const them = useContributorChannel(v);
+  const tooLong = [...why].length > REASON_MAX;
+  const reward = `${night(v.reward)} NIGHT`;
 
-/** Whether the relays that carry this bounty's applications can be reached. */
-function useReachFor(v: WorkView): Reach {
-  const { work } = useSession();
-  const tag = useStore(useMemo(() => (work.address ? promiseStore(() => inboxTag(work.address!, v.id)) : constantStore<string | null>(null)), [work.address, v.idHex]));
-  return useStore(useMemo(() => (tag ? reachStore(tag) : constantStore<Reach>("waiting")), [tag]));
-}
-
-function useInboxFor(v: WorkView): Inbound[] | null {
-  const { work } = useSession();
-  const tag = useStore(useMemo(() => (work.address ? promiseStore(() => inboxTag(work.address!, v.id)) : constantStore<string | null>(null)), [work.address, v.idHex]));
-  return useInbox(tag, work.state, work.address, v, work.ps?.posterSeed);
-}
-
-/** Applications arrive here from the relays; a pasted code works too, when relays are down. */
-function Applications({ v }: { v: WorkView }) {
-  const { work } = useSession();
-  const inbox = useInboxFor(v);
-  const reach = useReachFor(v);
-  const [code, setCode] = useState("");
-  const [pasted, setPasted] = useState<OpenedApplication | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-
-  const open = async () => {
-    setFailed(null);
-    setPasted(null);
-    if (!work.ps?.posterSeed) {
-      setFailed("This browser's store has no key for this contract. Was it posted from another browser or wallet account?");
-      return;
-    }
+  const tell = async () => {
+    if (!them.ch || !them.contact || !why.trim()) return reason.clear();
     try {
-      setPasted(await openApplication(work.state!, work.address!, v, work.ps.posterSeed, code));
-    } catch (err: unknown) {
-      setFailed(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const all = inbox ?? [];
-  const extra = pasted && !all.some((a) => pinFor(a) === pinFor(pasted)) ? [{ ...pasted, at: Date.now() }] : [];
-
-  return (
-    <Section title="Applications">
-      <p className="m-0 text-muted">
-        Applications arrive here as people send them, readable only with this browser's key. Assigning gives them {span(v.terms.deliveryWindow)} to deliver.
-      </p>
-      {inbox === null || (all.length + extra.length === 0 && reach === "waiting") ? (
-        <span className="text-sm text-faint">Checking for applications…</span>
-      ) : all.length + extra.length === 0 && reach === "none" ? (
-        <Panel className="flex flex-col gap-1 px-5 py-4 text-sm">
-          <span className="font-medium text-warn">Can't reach the relays that carry applications</span>
-          <span className="text-muted">There may be some waiting. This page keeps trying by itself.</span>
-        </Panel>
-      ) : all.length + extra.length === 0 ? (
-        <Panel className="flex flex-col gap-1 px-5 py-4 text-sm">
-          <span className="font-medium">No applications yet</span>
-          <span className="text-muted">Share the link below. When someone applies, it shows up here.</span>
-        </Panel>
-      ) : (
-        <div className="flex flex-col gap-4">
-          {[...extra, ...all].map((a) => (
-            <Contact key={`${toHex(a.pseudonym)}:${contactId(a.contact)}`} v={v} a={a} assignable />
-          ))}
-        </div>
-      )}
-      <ShareLink v={v} />
-      <details className="text-sm">
-        <summary className="cursor-pointer text-muted hover:text-fg">Someone sent you a code instead?</summary>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Input aria-label="Application code" className="flex-[1_1_320px] font-mono text-[12px]" placeholder="pbapp1.…" value={code} onChange={(e) => setCode(e.target.value)} />
-          <Button size="lg" variant="ghost" disabled={!code.trim()} onClick={() => void open()}>
-            Read it
-          </Button>
-        </div>
-        {failed && <p className="m-0 mt-2 text-sm text-bad">{failed}</p>}
-      </details>
-    </Section>
-  );
-}
-
-/** After assigning (or someone taking it): the conversations, with the contributor's first. */
-function PosterMessages({ v }: { v: WorkView }) {
-  const { work } = useSession();
-  const inbox = useInboxFor(v);
-  const assigned = v.status !== WorkStatus.OPEN ? toHex(work.state!.works.lookup(v.id).contributor) : null;
-  const [pinned] = useLocalValue(contactPin(work.address, v.idHex));
-  const who = (a: Inbound) => whoIs(a, inbox ?? [], assigned, pinned);
-  const isContributor = (a: Inbound) => who(a) === "contributor";
-  const unsure = (inbox ?? []).some((a) => who(a) === "unsure");
-  const list = (inbox ?? []).filter((a) => who(a) !== "impostor").sort((a, b) => Number(isContributor(b)) - Number(isContributor(a)));
-  if (inbox === null || list.length === 0) return null;
-  return (
-    <Section title="Messages">
-      {unsure && <p className="m-0 text-sm text-warn">More than one person is writing as the contributor, and this browser can't tell which is real. Don't share anything private here.</p>}
-      {list.map((a) => (
-        <Contact key={`${toHex(a.pseudonym)}:${contactId(a.contact)}`} v={v} a={a} assignable={false} contributor={isContributor(a)} />
-      ))}
-    </Section>
-  );
-}
-
-function Contact({ v, a, assignable, contributor = false }: { v: WorkView; a: Inbound; assignable: boolean; contributor?: boolean }) {
-  const { work, now } = useSession();
-  const b = usePosterKey(v);
-  const ch = useChannel(b, a.contact, v.id);
-  const [open, setOpen] = useState(contributor);
-  const [, pin] = useLocalValue(contactPin(work.address, v.idHex));
-  const intro = v.terms.firstToClaim;
-  return (
-    <Panel tone={contributor ? "navy" : "plain"} className="flex flex-col gap-3 px-5 py-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <span className="font-medium">
-          {cleanTitle(a.name) || (intro ? "The person who took it" : "No name given")}
-          {contributor && <span className="ml-2 text-[13px] font-normal text-private">{intro ? "Working on it" : "Assigned"}</span>}
-        </span>
-        <span className="font-mono text-[12px] text-faint">{short(toHex(a.pseudonym), 6, 4)}</span>
-      </div>
-      {intro && <span className="text-[13px] text-warn">They say they took it on. The chain can't confirm who did, so don't share anything you wouldn't tell that person.</span>}
-      {a.links.length > 0 && (
-        <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
-          {a.links.map((l, i) => (
-            <li key={i}>
-              <SafeLink text={l} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {a.plan && <Prose text={cleanDetails(a.plan)} />}
-      {!intro && <span className="text-[13px] text-faint">The name and links are what they wrote; nothing here checks them.</span>}
-      <div className="flex flex-wrap items-center gap-3">
-        {assignable && <Act v={v} a="assign" label="Assign them" call={() => {
-              pin(pinFor(a)); // first, in case the tab closes before the call returns
-              return assign(work.contract!, v, a.pseudonym, now);
-            }} />}
-        <Button variant="ghost" onClick={() => setOpen(!open)}>
-          {open ? "Hide chat" : "Chat"}
-        </Button>
-      </div>
-      {open && (ch ? <ChatBox ch={ch} other={contributor ? "the contributor" : "this applicant"} /> : <span className="text-sm text-faint">Opening the chat…</span>)}
-    </Panel>
-  );
-}
-
-function Review({ v }: { v: WorkView }) {
-  const { work, now } = useSession();
-  const [link, setLink] = useState<string | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const inWindow = now < v.until;
-
-  const read = async () => {
-    setFailed(null);
-    if (!work.ps?.posterSeed) {
-      setFailed("This browser's store has no key for this contract.");
-      return;
-    }
-    try {
-      setLink(await readSubmission(work.state!, work.address!, v.id, work.ps.posterSeed));
-    } catch (err: unknown) {
-      setFailed(err instanceof Error ? err.message : String(err));
+      await sendReason(them.ch, why);
+      reason.clear();
+    } catch {
+      reason.set({ text: why, unsent: contactId(them.contact) });
     }
   };
 
   return (
-    <Section title={inWindow ? "Review the submission" : "The review window has passed"}>
+    <Section title={inWindow ? "Review the work" : "The review time has passed"}>
       <p className="m-0 text-muted">
         {inWindow ? (
           <>
-            <Countdown deadline={v.until} before="You have" after="" /> to accept or reject it. If you do nothing, the contributor can claim the {night(v.reward)} NIGHT without you.
+            <Countdown deadline={v.until} before="You have" after="" /> to accept or reject it. If you do nothing, the contributor can claim the {reward} without you.
           </>
         ) : (
-          "You didn't review it in time, so the contributor can claim the reward."
+          "You didn't answer in time, so the contributor can claim the reward."
         )}
       </p>
-      {link === null ? (
-        <div>
-          <Button variant="ghost" size="lg" onClick={() => void read()}>
-            Decrypt the link
+      {inWindow && <Remind id={v.idHex} at={v.until} title={`Review the work: ${cleanTitle(v.title) || "Untitled"}`} />}
+      <Panel tone="navy" className="flex flex-col gap-2 px-5 py-4">
+        {link.value !== null ? (
+          <>
+            <span className="text-[13px] text-private">What they delivered. Only you can read it.</span>
+            <SafeLink text={link.value} onOpen={() => setOpened(true)} />
+          </>
+        ) : link.pending ? (
+          <span className="text-sm text-muted">Opening what they delivered…</span>
+        ) : (
+          <span className="text-sm text-warn">{link.error?.message ?? "This browser has no key for this board, so it can't open the work."} Restore your backup, or ask the contributor for the link.</span>
+        )}
+      </Panel>
+      {inWindow && step === "look" && (
+        <div className="flex flex-wrap gap-3">
+          <Button size="lg" disabled={link.pending} onClick={() => setStep("accept")}>
+            Accept the work
+          </Button>
+          <Button size="lg" variant="ghost" disabled={link.pending} onClick={() => setStep("reject")}>
+            Reject it
           </Button>
         </div>
-      ) : (
-        <Panel tone="navy" className="flex flex-col gap-2 px-5 py-4">
-          <span className="text-[13px] text-private">Decrypted in this browser. Only you can read it.</span>
-          <SafeLink text={link} />
+      )}
+      {inWindow && step === "accept" && (
+        <Panel className="flex flex-col gap-4 px-5 py-4">
+          <span className="font-medium">Accept, and release {reward} to the contributor?</span>
+          {!opened && link.value !== null && webLink(link.value) && <span className="text-sm text-warn">You haven't opened the link here yet.</span>}
+          <span className="text-sm text-muted">It can't be undone.</span>
+          <Act v={v} a="approve" label={`Accept and release ${reward}`} call={() => approve(work.contract!, v)} />
+          <Button variant="quiet" className="self-start" onClick={() => setStep("look")}>
+            Go back
+          </Button>
         </Panel>
       )}
-      {failed && <p className="m-0 text-sm text-bad">{failed}</p>}
-      {inWindow && (
-        <div className="flex flex-wrap gap-3">
-          <Act v={v} a="approve" label="Accept the work" call={() => approve(work.contract!, v)} />
-          <Act v={v} a="reject" variant="ghost" label={v.terms.hasArbiter ? "Reject (the arbiter can overturn it)" : "Reject and reopen it"} call={() => reject(work.contract!, v, now)} />
-        </div>
+      {inWindow && step === "reject" && (
+        <Panel className="flex flex-col gap-4 px-5 py-4">
+          <span className="font-medium">{v.terms.hasArbiter ? "Reject it? The arbiter can overturn that" : "Reject it, and open the work to others?"}</span>
+          <Field
+            id="why"
+            label="Why it isn't accepted"
+            aside={`${[...why].length}/${REASON_MAX}`}
+            hint={
+              <span className="text-[13px] text-muted">
+                {them.ch ? "Goes to the contributor in your private chat. It isn't on chain." : them.loading ? "Looking for your chat with the contributor…" : "They haven't written to you, so this browser has no way to send it. You can still reject the work."}
+              </span>
+            }
+          >
+            <Textarea id="why" rows={3} value={why} onChange={(e) => setWhy(e.target.value)} placeholder="What's missing, or what you'd need to see." />
+          </Field>
+          <Act
+            v={v}
+            a="reject"
+            label="Reject the work"
+            missing={tooLong ? "That reason is too long" : them.ch && !why.trim() ? "Say why first" : null}
+            call={() => reject(work.contract!, v, now)}
+            onDone={() => void tell()}
+          />
+          <Button variant="quiet" className="self-start" onClick={() => setStep("look")}>
+            Go back
+          </Button>
+        </Panel>
       )}
     </Section>
-  );
-}
-
-/** Text from someone else: a link only when it's plainly http(s), and never sent our page as referrer. */
-function SafeLink({ text }: { text: string }) {
-  const clean = cleanTitle(text);
-  let url: URL | null = null;
-  try {
-    url = new URL(clean);
-  } catch {
-    url = null;
-  }
-  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return <span className="font-mono text-sm break-all">{clean}</span>;
-  return (
-    <a href={url.toString()} target="_blank" rel="noreferrer noopener" className="font-mono text-sm break-all text-link">
-      {clean}
-    </a>
   );
 }

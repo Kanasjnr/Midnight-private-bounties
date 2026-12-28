@@ -30,6 +30,7 @@ import {
 import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
 import { retryRefused } from "../../../contract/retry.js";
 import { landedLate, withRoom } from "../../../contract/room.js";
+import { onCurve } from "~/lib/curve";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, randomScalar, witnesses } from "../../../contract/witnesses.js";
 import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/contract";
@@ -184,6 +185,10 @@ export interface WorkView {
   assignedToMe: boolean;
   /** This browser's secret is the bounty's arbiter. */
   arbiterMe: boolean;
+  /** Who it's assigned to, as their pseudonym for this bounty. Null while it's open. */
+  contributor: string | null;
+  /** The key the listing gives for writing to the arbiter. The poster put it there: the contract doesn't check it. */
+  arbiterKey: Point | null;
 }
 
 export function workViews(state: Ledger, address: ContractAddress, ps: PrivateBountiesPrivateState | null): WorkView[] {
@@ -191,11 +196,12 @@ export function workViews(state: Ledger, address: ContractAddress, ps: PrivateBo
   const myArbiterId = ps ? pureCircuits.arbiterId(ps.sk) : null;
   for (const [id, w] of state.works) {
     const listing = state.listings.member(id) ? state.listings.lookup(id) : null;
+    const { details, key: arbiterKey } = splitArbiterKey(listing?.details ?? "");
     rows.push({
       id,
       idHex: toHex(id),
       title: listing?.title ?? "",
-      details: listing?.details ?? "",
+      details,
       status: w.status,
       terms: w.terms,
       until: w.until,
@@ -206,6 +212,8 @@ export function workViews(state: Ledger, address: ContractAddress, ps: PrivateBo
       mine: ps !== null && same(posterPseudonym(address, id, ps.sk), w.poster),
       assignedToMe: ps !== null && w.status !== Status.OPEN && same(contributorPseudonym(address, id, ps.sk), w.contributor),
       arbiterMe: myArbiterId !== null && w.terms.hasArbiter && same(myArbiterId, w.terms.arbiter),
+      contributor: w.status === Status.OPEN ? null : toHex(w.contributor),
+      arbiterKey: w.terms.hasArbiter ? arbiterKey : null,
     });
   }
   return rows;
@@ -276,6 +284,81 @@ export function workActionError(action: WorkAction, state: Ledger, v: WorkView, 
 
 /** When a claim released now ends: the notice the contract insists on, plus five minutes for the call to land. */
 export const noticeEnd = (state: Pick<Ledger, "slack">, now: bigint): bigint => now + state.slack + 300n;
+
+// ---- arbiters ----
+//
+// The contract knows an arbiter by a hash of their secret, which nobody can
+// write to. So an arbiter's invite also carries a public key for messages, and
+// the poster's listing repeats it on a last line, where the contributor finds
+// it. The app takes that line off again when it shows the text.
+
+export type Point = { x: bigint; y: bigint };
+
+function pointCode(p: Point): string {
+  const bytes = new Uint8Array(64);
+  bytes.set(fieldBytes(p.x));
+  bytes.set(fieldBytes(p.y), 32);
+  return b64url(bytes);
+}
+
+function pointFromCode(text: string): Point | null {
+  if (!/^[\w-]{86}$/.test(text)) return null;
+  try {
+    const bytes = fromB64url(text);
+    const num = (b: Uint8Array) => b.reduceRight((acc, x) => (acc << 8n) | BigInt(x), 0n);
+    const p = { x: num(bytes.subarray(0, 32)), y: num(bytes.subarray(32, 64)) };
+    return onCurve(p) && p.x !== 0n ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+const KEY_LINE = "\n\narbiter-key:";
+/** How much of a description an arbiter's key takes up. */
+export const KEY_LINE_LENGTH = KEY_LINE.length + 86;
+
+export const withArbiterKey = (details: string, key: Point | null): string => (key ? `${details.trim()}${KEY_LINE}${pointCode(key)}` : details);
+
+export function splitArbiterKey(details: string): { details: string; key: Point | null } {
+  const at = details.lastIndexOf(KEY_LINE);
+  if (at < 0) return { details, key: null };
+  const key = pointFromCode(details.slice(at + KEY_LINE.length).trim());
+  return key ? { details: details.slice(0, at), key } : { details, key: null };
+}
+
+export interface ArbiterInvite {
+  id: Uint8Array;
+  key: Point;
+}
+
+/** What someone sends a poster to be named as arbiter on this board. */
+export const arbiterInvite = (a: ArbiterInvite): string => `pbarb1.${b64url(a.id)}.${pointCode(a.key)}`;
+
+export function parseArbiterInvite(text: string): ArbiterInvite | null {
+  const [prefix, id, key, ...rest] = text.trim().split(".");
+  if (prefix !== "pbarb1" || !id || !key || rest.length > 0 || !/^[\w-]{43}$/.test(id)) return null;
+  const point = pointFromCode(key);
+  return point ? { id: fromB64url(id), key: point } : null;
+}
+
+/**
+ * Reads the work again from the chain, for a call that was sent but not seen
+ * to land: the bounty once `done` holds for it, else null. Throws when the
+ * indexer can't be read.
+ */
+export async function landedWork(providers: WorkProviders, address: ContractAddress, idHex: string, done: (v: WorkView) => boolean): Promise<WorkView | null> {
+  const latest = await providers.publicDataProvider.queryContractState(address);
+  if (latest === null) throw new Error("The indexer has no state for this contract.");
+  const ps = await readWorkState(providers, address);
+  const v = workViews(ledger(contractStateData(latest)), address, ps).find((w) => w.idHex === idHex);
+  return v && done(v) ? v : null;
+}
+
+/** The ID a post with this salt gets. */
+export const workIdFor = async (providers: WorkProviders, address: ContractAddress, salt: Uint8Array): Promise<Uint8Array | null> => {
+  const ps = await readWorkState(providers, address);
+  return ps ? pureCircuits.bountyIdFor(salt, ps.sk) : null;
+};
 
 // ---- posting ----
 
@@ -469,7 +552,7 @@ const bigToHex = (x: bigint) => x.toString(16);
  * both the key and the AES associated data, so a code can't be replayed on
  * another bounty.
  */
-export async function makeApplication(v: WorkView, posterPk: { x: bigint; y: bigint }, app: Application, e: bigint = randomScalar()): Promise<string> {
+export async function makeApplication(v: Pick<WorkView, "id" | "idHex">, posterPk: { x: bigint; y: bigint }, app: Application, e: bigint = randomScalar()): Promise<string> {
   const ePk = pureCircuits.posterPublicKey(e);
   const key = await aesKey(pureCircuits.applicationKey(e, posterPk, v.id), "encrypt");
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -488,6 +571,11 @@ export interface OpenedApplication extends Application {
 
 /** The poster opens an application code for one of their bounties. Throws with a readable reason. */
 export async function openApplication(state: Ledger, address: ContractAddress, v: WorkView, posterSeed: Uint8Array, code: string): Promise<OpenedApplication> {
+  return openCode(v, () => checkedPosterKey(state, address, v.id, posterSeed), code);
+}
+
+/** Opens a code made for the holder of `keyFor()`: the poster, or the arbiter. */
+export async function openCode(v: Pick<WorkView, "id" | "idHex">, keyFor: () => Promise<bigint>, code: string): Promise<OpenedApplication> {
   const parts = code.trim().replace(/\s+/g, "").split(".");
   if (parts.length !== 4 || `${parts[0]}.` !== CODE_PREFIX) throw new Error("That isn't an application code");
   let head: { b?: unknown; x?: unknown; y?: unknown };
@@ -498,7 +586,7 @@ export async function openApplication(state: Ledger, address: ContractAddress, v
   }
   if (head.b !== v.idHex) throw new Error("This code is for another bounty");
   if (typeof head.x !== "string" || typeof head.y !== "string" || !/^[0-9a-f]+$/.test(head.x + head.y)) throw new Error("That application code is damaged");
-  const key = await checkedPosterKey(state, address, v.id, posterSeed);
+  const key = await keyFor();
   let plain: ArrayBuffer;
   try {
     const shared = pureCircuits.applicationKey(key, { x: hexToBig(head.x), y: hexToBig(head.y) }, v.id);

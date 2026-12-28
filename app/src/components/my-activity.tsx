@@ -6,20 +6,26 @@
 //     messages from the other side of its chats.
 // One store per set of inputs. Shown by the bell in the top bar.
 import { useMemo, useState } from "react";
-import { toHex } from "@midnightntwrk/midnight-js-utils";
+import { fromHex, toHex } from "@midnightntwrk/midnight-js-utils";
 import { Bell } from "lucide-react";
 import { useWallet } from "@/hooks/use-wallet";
-import { useLocalSet, useLocalValue } from "~/hooks/use-local-value";
+import { useLocalValue } from "~/hooks/use-local-value";
+import { alertNew, alertState, turnAlerts } from "~/lib/alerts";
+import { accountMarks } from "~/lib/account";
+import { answerMoments, workMoments, type Moment } from "~/lib/deadlines";
+import { committedAt } from "~/lib/items";
 import { storage } from "@/lib/storage";
 import { cleanTitle } from "~/lib/sanitize";
 import { constantStore, externalStore, useStore, type Store } from "~/lib/store";
+import { Status as AnswerStatus } from "@/midnight/private-bounties-api";
 import { boardActivity, wording, type FeedKind, type Role } from "~/midnight/activity";
-import { contactKey, inboxTag, openChannel } from "~/midnight/chat";
+import { arbiterKey, arbiterTag, contactKey, inboxTag, openChannel } from "~/midnight/chat";
+import { Remember } from "~/components/remember";
 import { publicIndexerUrl } from "~/midnight/read-only";
-import { checkedPosterKey, WorkStatus as Status, type WorkView } from "~/midnight/work-api";
+import { checkedPosterKey, contributorPseudonym, WorkStatus as Status, type WorkView } from "~/midnight/work-api";
 import { href } from "~/router";
 import { useSession } from "~/session";
-import { contactPin, inboxStore, threadStore, whoIs, type Inbound } from "~/components/chat";
+import { appealStore, contactPin, inboxStore, threadStore, whoIs, type Inbound } from "~/components/chat";
 import { cx } from "~/components/ui";
 
 export interface Personal {
@@ -42,6 +48,7 @@ interface Inputs {
   roles: Map<string, Role>;
   posterWork: WorkView[];
   workerWork: WorkView[];
+  arbiterWork: WorkView[];
   work: { address: string; state: NonNullable<ReturnType<typeof useSession>["work"]["state"]>; ps: NonNullable<ReturnType<typeof useSession>["work"]["ps"]> } | null;
 }
 
@@ -81,8 +88,12 @@ function personalStore(i: Inputs): Store<Personal[] | null> {
       parts.set(
         "chain",
         events.flatMap((e) => {
-          const role = e.idHex ? i.roles.get(e.idHex) : undefined;
-          if (!role || !e.idHex) return [];
+          if (!e.idHex) return [];
+          // What a contributor did stays theirs after the work goes to someone else, and what the next one does isn't.
+          const me = i.work && e.kind === "work" && e.contributor !== null ? toHex(contributorPseudonym(i.work.address, fromHex(e.idHex), i.work.ps.sk)) : null;
+          const known = i.roles.get(e.idHex);
+          const role = known === "poster" || known === "arbiter" ? known : me !== null && me === e.contributor ? "worker" : known === "worker" ? "applicant" : known;
+          if (!role) return [];
           const text = wording(e, role);
           if (!text) return [];
           return [{ key: e.key, at: e.at, text, detail: cleanTitle(e.title ?? "") || "Untitled", href: href({ name: e.kind === "work" ? "work" : "bounty", address: e.address, id: e.idHex }), private: false }];
@@ -144,6 +155,42 @@ function personalStore(i: Inputs): Store<Personal[] | null> {
           );
         })();
       }
+      // Appeals to this account as arbiter, and the chats with both sides.
+      for (const v of i.arbiterWork) {
+        void (async () => {
+          const [tag, key] = await Promise.all([arbiterTag(w.address, v.id), arbiterKey(w.ps.sk, w.address)]);
+          if (!live) return;
+          const title = cleanTitle(v.title) || "Untitled";
+          const talk = async (theirs: { x: bigint; y: bigint }, who: string) => {
+            const ch = await openChannel(key, theirs, v.id);
+            if (!live) return;
+            watch(`thread:${ch.thread}`, threadStore(ch), (msgs) =>
+              msgs.filter((m) => !m.mine).map((m) => ({ key: `msg:${m.id}`, at: m.at, text: `Message from ${who}`, detail: m.text, href: workHref(w.address, v), private: true })),
+            );
+          };
+          void talk(w.state.works.lookup(v.id).posterPk, "the poster");
+          watch<Inbound[]>(
+            `appeal:${tag}`,
+            appealStore(tag, v, key),
+            (all) => all.map((a) => ({ key: `appeal:${tag}:${a.at}`, at: a.at, text: "A contributor asked you to look at their work", detail: title, href: workHref(w.address, v), private: true })),
+            (all) => all.forEach((a) => void talk(a.contact, "the contributor")),
+          );
+        })();
+      }
+      // The arbiter's answers to this account's side.
+      for (const v of [...i.posterWork, ...i.workerWork]) {
+        if (!v.arbiterKey) continue;
+        const theirs = v.arbiterKey;
+        void (async () => {
+          const mine = v.mine ? await checkedPosterKey(w.state, w.address, v.id, w.ps.posterSeed!).catch(() => null) : await contactKey(w.ps.sk, w.address, v.id);
+          if (mine === null) return;
+          const ch = await openChannel(mine, theirs, v.id);
+          if (!live) return;
+          watch(`thread:${ch.thread}`, threadStore(ch), (msgs) =>
+            msgs.filter((m) => !m.mine).map((m) => ({ key: `msg:${m.id}`, at: m.at, text: "Message from the arbiter", detail: m.text, href: workHref(w.address, v), private: true })),
+          );
+        })();
+      }
     }
 
     return () => {
@@ -159,19 +206,21 @@ function personalStore(i: Inputs): Store<Personal[] | null> {
 /** This browser's activity, live, and the newest-first list's unread count. */
 export function useMyActivity(): { events: Personal[] | null; unread: number; seen: number; markRead: () => void } {
   const { connectedApi } = useWallet();
-  const { network, boardAddress, work, templates, items } = useSession();
-  const applied = useLocalSet(`private-bounties-app:applied:${network}`);
-  const [seenRaw, setSeen] = useLocalValue(`private-bounties-app:activity-seen:${network}`);
+  const { network, account, boardAddress, work, templates, items, applied, worked, committed, now, views } = useSession();
+  const [seenRaw, setSeen] = useLocalValue(accountMarks(network, account)("activity-seen"));
+  const involved = (idHex: string) => work.address !== null && (applied.set.has(`${work.address}:${idHex}`) || worked.set.has(`${work.address}:${idHex}`));
 
   const roles = new Map<string, Role>();
   for (const b of items) {
     if (b.mine) roles.set(b.idHex, "poster");
     else if (b.working || (b.kind === "work" && b.earnedHere)) roles.set(b.idHex, "worker");
     else if (b.earnedHere) roles.set(b.idHex, "solver");
-    else if (b.kind === "work" && work.address && applied.set.has(`${work.address}:${b.idHex}`)) roles.set(b.idHex, "applicant");
+    else if (b.arbiter) roles.set(b.idHex, "arbiter");
+    else if (b.kind === "work" && involved(b.idHex)) roles.set(b.idHex, "applicant");
   }
   const posterWork = work.views.filter((v) => v.mine);
-  const workerWork = work.views.filter((v) => !v.mine && (v.assignedToMe || (work.address && applied.set.has(`${work.address}:${v.idHex}`))));
+  const workerWork = work.views.filter((v) => !v.mine && (v.assignedToMe || involved(v.idHex)));
+  const arbiterWork = work.views.filter((v) => v.arbiterMe && !v.mine && !v.assignedToMe);
   const contracts: { kind: FeedKind; address: string }[] = [
     ...(boardAddress ? [{ kind: "answer" as const, address: boardAddress }] : []),
     ...(work.address ? [{ kind: "work" as const, address: work.address }] : []),
@@ -186,6 +235,8 @@ export function useMyActivity(): { events: Personal[] | null; unread: number; se
     [...roles].map(([id, r]) => `${id}:${r}`).sort().join(","),
     posterWork.map((v) => `${v.idHex}:${v.status}`).join(","), // whose messages count depends on who is assigned
     workerWork.map((v) => v.idHex).join(","),
+    arbiterWork.map((v) => v.idHex).join(","),
+    account ?? "-",
     work.state && work.ps ? "k" : "-",
   ].join("|");
 
@@ -198,11 +249,34 @@ export function useMyActivity(): { events: Personal[] | null; unread: number; se
       roles,
       posterWork,
       workerWork,
+      arbiterWork,
       work: work.address && work.state && work.ps ? { address: work.address, state: work.state, ps: work.ps } : null,
     });
     // `key` names every input that changes what the store reads.
   }, [key]);
-  const events = useStore(store);
+  const history = useStore(store);
+  // What has come due since, by the clock.
+  const due = useMemo(() => {
+    const personal = (kind: "work" | "bounty", address: string) => (m: Moment): Personal => ({
+      key: m.key,
+      at: Number(m.at) * 1000,
+      text: m.text,
+      detail: cleanTitle(m.title) || "Untitled",
+      href: href({ name: kind, address, id: m.idHex }),
+      private: false,
+    });
+    const answers = (list: { idHex: string; title: string; mine: boolean; status: AnswerStatus; deadline: bigint }[], address: string) =>
+      list.flatMap((b) => {
+        const at = committedAt(committed.set, b.idHex);
+        return answerMoments({ ...b, open: b.status === AnswerStatus.OPEN, readyAt: at === null ? null : at + 20n }, now).map(personal("bounty", address));
+      });
+    return [
+      ...(work.address && work.state ? work.views.flatMap((v) => workMoments(v, work.state!.collectWindow, now).map(personal("work", work.address!))) : []),
+      ...(boardAddress ? answers(views, boardAddress) : []),
+      ...[templates.factor, templates.signed].flatMap((t) => (t.address ? answers(t.views, t.address) : [])),
+    ];
+  }, [work.views, work.address, work.state, views, boardAddress, templates.factor.views, templates.signed.views, committed.set, now]);
+  const events = useMemo(() => (history === null && due.length === 0 ? null : [...(history ?? []), ...due].sort((a, b) => b.at - a.at)), [history, due]);
   const seen = seenRaw ? Number(seenRaw) : 0;
   return {
     events,
@@ -226,6 +300,7 @@ function time(ms: number): string {
 export function Notifications() {
   const { events, unread, seen, markRead } = useMyActivity();
   const [openedAfter, setOpenedAfter] = useState<number | null>(null);
+  const [alerts, setAlerts] = useState(alertState);
   const open = openedAfter !== null;
   const close = () => setOpenedAfter(null);
   const toggle = () => {
@@ -237,6 +312,7 @@ export function Notifications() {
 
   return (
     <div className="relative" onKeyDown={(e) => e.key === "Escape" && close()}>
+      {events && <Remember note={() => alertNew(events)} />}
       <button
         type="button"
         aria-label={unread > 0 ? `Notifications, ${unread} new` : "Notifications"}
@@ -257,7 +333,7 @@ export function Notifications() {
         <div aria-hidden="true" className="fixed inset-0 z-10" onClick={close} />
       )}
       {open && (
-        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-20 mt-2 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-pop">
+        <div role="dialog" aria-label="Notifications" className="fixed inset-x-4 z-20 mt-2 flex max-w-[calc(100vw-2rem)] sm:absolute sm:inset-x-auto sm:right-0 sm:w-[380px] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-pop">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <span className="text-sm font-medium">Notifications</span>
             <span className="text-xs text-faint">Only you can see these</span>
@@ -288,6 +364,15 @@ export function Notifications() {
               </ol>
             )}
           </div>
+          {alerts !== "unsupported" && (
+            <label className={cx("flex items-start gap-3 border-t border-line px-4 py-3 text-[13px]", alerts !== "blocked" && "cursor-pointer")}>
+              <input type="checkbox" checked={alerts === "on"} disabled={alerts === "blocked"} onChange={(e) => void turnAlerts(e.target.checked).then(setAlerts)} className="mt-0.5 size-4 accent-brand" />
+              <span className="flex flex-col">
+                <span className="font-medium">Alert me when this tab is in the background</span>
+                <span className="text-muted">{alerts === "blocked" ? "Your browser blocks alerts for this site. You can allow them in its settings." : "Only while the app is open. For the rest, add deadlines to your calendar."}</span>
+              </span>
+            </label>
+          )}
         </div>
       )}
     </div>
