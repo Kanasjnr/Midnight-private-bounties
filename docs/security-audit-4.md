@@ -10,7 +10,7 @@ modules, `deploy.ts`, `retry.ts`, and the app and UI code that chooses where mon
 
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| H1 | High | A poster can stop a pending answer from landing, copy it, and claim their own reward | Fixed in the app; the contract is unchanged |
+| H1 | High | A poster can stop a pending answer from landing, copy it, and claim their own reward | The fix wasn't enough. Fixed again after the [fifth audit](security-audit-5.md) |
 | M1 | Medium | The app joined boards where silence never pays | Fixed in the app |
 | L1 | Low | The refund wallet was shown as "Poster", which anyone can set to someone else's address | Fixed |
 | L2 | Low | Retrying a post that had landed could lock a second reward | Fixed |
@@ -36,8 +36,9 @@ elsewhere. H1 and M1 were there before the move to NIGHT.
   - new boards use a commit delay of 10 minutes instead of 2, which leaves time for that, and the app refuses a board
     with less;
   - reviewed work's `submit` and `collect` are sent again too, and a contributor is warned in the last 10 minutes.
-- **What's left:** the solver has to keep the page open and approve again. Someone who doesn't can still lose the answer.
-- **Test:** `bounty_preimage.sim.test.ts` stops a pending submit this way, then lands it before the poster's copy is usable.
+- **Not enough:** the fifth audit stopped every resend the same way, because each had the same tight limit. The app now
+  raises the limit itself; see [round 5](security-audit-5.md).
+- **Test:** `bounty_preimage.sim.test.ts` stops a pending submit this way, then lands it before the poster's copy is usable. It assumed the resend wouldn't be stopped too.
 
 ## M1: silence that never pays (*ran*)
 

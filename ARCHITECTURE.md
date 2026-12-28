@@ -1,10 +1,10 @@
 # Private Bounties on Midnight: Architecture
 
-**Status:** draft v0.12, 2026-12-28. Rewards are now paid in **NIGHT**, straight to the earner's wallet (sections 9
+**Status:** draft v0.13, 2026-12-28. Rewards are now paid in **NIGHT**, straight to the earner's wallet (sections 9
 and 23). The first design, with shielded payouts, is kept in `private-payout/`. Section 22 reviews what still holds after the December
 releases, and what to change before this becomes examples. Updated with the spike results (Q1 to Q12 are answered or
 decided; Q6 needs repeating on the current version), the fixes from the first security audit
-([report](docs/security-audit.md)), the second ([report](docs/security-audit-2.md)), the third ([report](docs/security-audit-3.md)) and the fourth ([report](docs/security-audit-4.md)), a title and question for every bounty (section 7), and a
+([report](docs/security-audit.md)), the second ([report](docs/security-audit-2.md)), the third ([report](docs/security-audit-3.md)), the fourth ([report](docs/security-audit-4.md)) and the fifth ([report](docs/security-audit-5.md)), a title and question for every bounty (section 7), and a
 second mode, **reviewed work**, for bounties a person has to judge (section 5; spike Q13 passed in
 memory). Anything still marked 🔬 is unproven. Code blocks
 are **pseudocode, not Compact**. Midnight-specific facts were first checked against the Compact
@@ -239,11 +239,18 @@ solver therefore commits to the answer first. The digest covers the answer, the 
 secret key, so it shows neither the answer nor the bounty. The solver names the time it becomes usable, at
 least `commitDelay` ahead, and `submit` checks the entry and that block time has passed it. A poster who
 learns the answer from the submission is a full delay behind. The delay has to be longer than a submission
-takes to land, with room to send it again: a poster can stop a pending submission by adding entries to a small board
-(fourth audit, H1). The app uses 10 minutes, refuses a board with less, and sends a submission again when it doesn't land. It
-allows five more minutes for the commitment itself to land, so a solve takes about 15 minutes, and it won't
-start a submission with less than five minutes left. `signed_record` doesn't need it: the
+takes to land, with room to send it again. The app uses 10 minutes, and neither posts nor solves on a board with
+less, though it still opens one for a refund. It allows five more minutes for the commitment itself to land, so a
+solve takes about 15 minutes, and it won't start a submission with less than ten minutes left. `signed_record` doesn't need it: the
 issuer's signature is never disclosed, so a copied record can't be submitted.
+
+**Room in the cost limit.** A transaction declares the most it may cost, by default its cost when it was made plus 20%,
+and is refused above that. On a small board a few new entries are enough, so a poster could read a pending answer and
+then stop it, and every resend, from landing (fourth and fifth audits, H1). The app therefore raises the limit of
+`commit`, `submit` and `collect` before proving (`contract/room.ts`): twice the time and 3,000 more bytes, then 8,000 on a
+resend. The fee follows the declared limit, not the real cost, which is why the first try asks for less: a submission paid
+0.26 DUST by default, 1.05 with this room and 2.27 with a resend's. This is the
+client's job: the contract can't set it, so any other client has to do the same.
 
 The bounty record keeps the **reward** and the listing the **post time**, so the board can show what a solved
 or refunded bounty paid, and when it was posted, from current state alone (Q14). The post time is
@@ -696,12 +703,13 @@ flowchart LR
 |---|---|
 | Solver submits a wrong answer | The checker runs in the circuit, so no valid proof means no payout |
 | Solver encrypts garbage or uses the wrong key | The proof binds `c` to `posterPk` through ECDH and the keystream |
-| Poster refuses to pay | Can't block a valid payout: payout and delivery are one transaction, and the solver commits first ("Copying a pending submission") |
+| Poster refuses to pay | Payout and delivery are one transaction, and the solver commits first. A poster could still try to stop that transaction from landing ("Stopping a pending submission") |
 | Poster claims their own bounty | A poster who knows an answer (always for `preimage`, and for `factor` when they generated N) can submit it themselves and take the reward back before the deadline. A solver loses effort but no funds. This can't be prevented in-circuit, so it is a stated trust assumption for those templates |
 | Poster refunds early | `refund` requires `blockTimeGte(deadline)` |
 | Solver submits late | `submit` requires `blockTimeLt(deadline)` |
 | Two solvers race | The first to land closes the bounty, and the other then fails its `OPEN` check. A solver pays nothing in, so the loser only spends a fee |
-| Copying a pending submission | Only the poster can read it, and in preimage and factor they could submit the answer first. The solver commits to the answer beforehand, so a copy is always `commitDelay` behind (section 7; third audit, H1). The poster can also stop a small board's pending submission from landing, by adding entries that raise its cost past its limit. The app sends it again, and the delay is 10 minutes so there's time to (fourth audit, H1). A solver who closes the page or doesn't approve again is exposed |
+| Copying a pending submission | Only the poster can read it, and in preimage and factor they could submit the answer first. The solver commits to the answer beforehand, so a copy is always `commitDelay` behind (section 7; third audit, H1). A copy only helps if the submission is stopped (next row) |
+| Stopping a pending submission | Adding entries raises its cost past its limit, so a poster could read an answer and never pay. The app leaves room in the limit (section 7), and none of 30 added entries stopped a call that had it, in any contract. A poster who searches for IDs next to the target adds more per entry, with 16 times the searching for each step, so a resend leaves more room still. A solver who doesn't approve a resend, or a client that doesn't raise the limit, is exposed (fifth audit, H1) |
 | Reviewed work: a board where silence never pays | The contract accepts a collect window of a second. The app refuses to join a board with less than 7 days (fourth audit, M1) |
 | Someone posts with another person's refund wallet to look like them | The app calls it "Refunds go to", not the poster. It costs the reward if nobody solves the bounty (fourth audit, L1) |
 | A later ledger stops accepting a board's keys | Nobody can upgrade a board, so its rewards would be stuck. No such change is known. Keep deadlines short before an upgrade (fourth audit, L5) |
@@ -980,8 +988,10 @@ withdrawal to every bounty.
 | The app's checks agree with the circuits | In-memory tests in `ui/` and `app/` |
 | The same with real proofs, for all four contracts | Network suites on a local devnet, 2026-12-28: verified answers, a two-solver race, a late answer, a refund sent by a stranger, and reviewed work accepted, unanswered, cut short and never claimed |
 | A post that fails on chain doesn't cost the reward | The same suites. Only the DUST fee is spent, but the wallet can hold the NIGHT back for a few minutes or more before it's ready to spend again |
+| A poster can't stop a submission with room in its limit | D7 on the local devnet: two posts landed while each submission was held back. The one with the usual limit was refused, and the one with room paid the solver |
 
-The network suites ran before the fourth audit's fixes, which change the app and `retry.ts`, not the contracts.
+Except for D7, the network suites ran before the fixes from the fourth and fifth audits, which change the app and its
+helpers, not the contracts.
 
-🔬 Open: the same paths with 1AM on Preview, and whether posting all of a wallet's NIGHT leaves enough DUST for
+🔬 Open: the same paths with 1AM on Preview, among them a resend (1AM may go on counting a dropped transaction as pending), and whether posting all of a wallet's NIGHT leaves enough DUST for
 its next transaction.
