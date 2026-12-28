@@ -1,6 +1,7 @@
 // The setup screens, as plain views: everything they show and do comes in as
 // props, so each one can be rendered on its own.
 import { FAUCETS } from "~/lib/faucet";
+import { feeText } from "~/lib/fees";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Check, ChevronLeft } from "lucide-react";
 import type { SetupStage } from "~/lib/setup-stage";
@@ -531,9 +532,22 @@ export function InviteForm({ onJoin, busy, id = "invite" }: { onJoin: (text: str
   );
 }
 
-export function BoardView({ onJoin, joining, onCreate, canCreate, noDust, error }: { onJoin: (text: string) => string | null; joining: boolean; onCreate: () => void; canCreate: boolean; noDust: boolean; error: string | null }) {
+export function BoardView({ onJoin, joining, onCreate, canCreate, noDust, lowDust, starter, error }: { starter?: { name: string; onOpen: () => void }; onJoin: (text: string) => string | null; joining: boolean; onCreate: () => void; canCreate: boolean; noDust: boolean; lowDust: boolean; error: string | null }) {
   return (
     <>
+      {starter && (
+        <Box>
+          <div>
+            <h2 className="m-0 text-[17px] font-semibold">{starter.name}</h2>
+            <p className="m-0 text-muted">A public board, open to everyone. The quickest way to look around.</p>
+          </div>
+          <div>
+            <Button size="lg" busy={joining} onClick={starter.onOpen}>
+              Open it
+            </Button>
+          </div>
+        </Box>
+      )}
       <Box>
         <div>
           <h2 className="m-0 text-[17px] font-semibold">I have an invite</h2>
@@ -545,13 +559,13 @@ export function BoardView({ onJoin, joining, onCreate, canCreate, noDust, error 
       <Box>
         <div>
           <h2 className="m-0 text-[17px] font-semibold">Start a new board</h2>
-          <p className="m-0 text-muted">We set everything up. You approve twice in your wallet, over a few minutes. It costs only DUST.</p>
+          <p className="m-0 text-muted">We set everything up. You approve twice in your wallet, over a few minutes. The network fees come to {feeText("board")}.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Button size="lg" variant="ghost" disabled={!canCreate || joining || noDust} onClick={onCreate}>
             Create board
           </Button>
-          {noDust && <span className="text-sm text-muted">Your wallet needs DUST first.</span>}
+          {lowDust && <span className="text-sm text-warn">Your wallet doesn't have that much DUST yet.</span>}
         </div>
       </Box>
       <p className="m-0 text-sm text-muted">

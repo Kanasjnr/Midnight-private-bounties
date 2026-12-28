@@ -5,6 +5,8 @@ import { SessionProvider, useSession } from "~/session";
 import { TxProvider } from "~/tx";
 import { TopBar } from "~/components/top-bar";
 import { Tray } from "~/components/tray";
+import { AccountChanged } from "~/components/account-changed";
+import { PageTitle } from "~/components/page-title";
 import { BoardPage, OpenBoardPage } from "~/pages/board";
 import { BountyPage } from "~/pages/bounty";
 import { MinePage } from "~/pages/mine";
@@ -34,25 +36,38 @@ export function App() {
 
 function Shell() {
   const route = useRoute();
+  const { switched } = useSession();
   // Setup has its own page frame.
-  if (route.name === "setup") {
-    return (
-      <>
-        <SetupPage />
-        <Tray />
-      </>
-    );
-  }
   return (
-    <div className="flex min-h-screen flex-col">
-      <TopBar route={route} />
-      {route.name !== "backup" && <BackupReminder />}
-      <main className="mx-auto box-border w-full max-w-[1240px] flex-1 px-4 pt-8 pb-20 sm:px-8 sm:pt-12">
-        <Page route={route} />
-      </main>
-      <Footer />
-      <Tray />
-    </div>
+    <>
+      <PageTitle route={route} />
+      <div inert={switched}>
+        {route.name === "setup" ? (
+          <SetupPage />
+        ) : (
+          <div className="flex min-h-screen flex-col">
+            <a
+              href="#main"
+              onClick={(e) => {
+                e.preventDefault(); // the address holds the route
+                document.getElementById("main")?.focus();
+              }}
+              className="sr-only focus:not-sr-only focus:absolute focus:z-40 focus:m-2 focus:rounded-lg focus:bg-surface focus:px-4 focus:py-2"
+            >
+              Skip to the page
+            </a>
+            <TopBar route={route} />
+            {route.name !== "backup" && <BackupReminder />}
+            <main id="main" tabIndex={-1} className="mx-auto box-border w-full max-w-[1240px] flex-1 px-4 pt-8 pb-20 outline-none sm:px-8 sm:pt-12">
+              <Page route={route} />
+            </main>
+            <Footer />
+          </div>
+        )}
+        <Tray />
+      </div>
+      <AccountChanged />
+    </>
   );
 }
 
@@ -89,11 +104,12 @@ function Page({ route }: { route: Route }) {
     case "post-work":
       return <PostWorkPage />;
     case "work":
-      return <WorkPage route={route} />;
+      // Keyed, so nothing opened or typed on one bounty shows on the next.
+      return <WorkPage key={`${route.address}:${route.id}`} route={route} />;
     case "mine":
       return <MinePage />;
     case "bounty":
-      return <BountyPage route={route} />;
+      return <BountyPage key={`${route.address}:${route.id}`} route={route} />;
     case "board":
       return <BoardPage />;
   }

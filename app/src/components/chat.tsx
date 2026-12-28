@@ -8,7 +8,7 @@ import type { Event } from "nostr-tools/pure";
 import { send, tagStore } from "~/lib/relays";
 import { constantStore, externalStore, promiseStore, useStore, type Store } from "~/lib/store";
 import { conversation, MESSAGE_MAX, openChannel, openMessage, sealMessage, type Channel, type ChatMessage, type Sealed } from "~/midnight/chat";
-import { openApplication, type OpenedApplication, type WorkLedger, type WorkView } from "~/midnight/work-api";
+import { openApplication, openCode, type OpenedApplication, type WorkLedger, type WorkView } from "~/midnight/work-api";
 import { Button, cx, Textarea } from "~/components/ui";
 
 type Point = { x: bigint; y: bigint };
@@ -96,11 +96,20 @@ const inboxes = new Map<string, Store<Inbound[] | null>>();
  * which never changes.
  */
 export function inboxStore(tag: string, state: WorkLedger, address: string, v: WorkView, posterSeed: Uint8Array): Store<Inbound[] | null> {
+  return codesStore(tag, (code) => openApplication(state, address, v, posterSeed, code));
+}
+
+/** The arbiter's side of the same thing: appeals sent to them for one bounty. */
+export function appealStore(tag: string, v: WorkView, key: bigint): Store<Inbound[] | null> {
+  return codesStore(tag, (code) => openCode(v, () => Promise.resolve(key), code));
+}
+
+function codesStore(tag: string, open: (code: string) => Promise<OpenedApplication>): Store<Inbound[] | null> {
   let s = inboxes.get(tag);
   if (!s) {
     s = decrypted<Inbound, Inbound[]>(
       tag,
-      (ev) => openApplication(state, address, v, posterSeed, ev.content).then((a) => ({ ...a, at: ev.created_at * 1000 }), () => null),
+      (ev) => open(ev.content).then((a) => ({ ...a, at: ev.created_at * 1000 }), () => null),
       (apps) => {
         const latest = new Map<string, Inbound>();
         for (const a of apps) {
@@ -162,14 +171,14 @@ export function ChatBox({ ch, other, beforeSend }: { ch: Channel; other: string;
 
   return (
     <div className="flex flex-col rounded-lg border border-line bg-surface">
-      <div className="flex max-h-[420px] min-h-28 flex-col gap-3 overflow-y-auto px-4 py-4">
+      <div role="log" aria-label={`Messages with ${other}`} tabIndex={0} className="flex max-h-[420px] min-h-28 flex-col gap-3 overflow-y-auto px-4 py-4">
         {messages === null ? (
           <span className="text-sm text-faint">Opening the conversation…</span>
         ) : messages.length === 0 ? (
           <span className="text-sm text-muted">No messages yet. Say hello to {other}.</span>
         ) : (
           messages.map((m) => (
-            <div key={m.id} className={cx("group flex max-w-[85%] flex-col gap-1", m.mine ? "self-end items-end" : "self-start items-start")}>
+            <div key={m.id} className={cx("flex max-w-[85%] flex-col gap-1", m.mine ? "self-end items-end" : "self-start items-start")}>
               {m.replyTo && (
                 <span className="flex max-w-full items-center gap-1 truncate text-[12px] text-faint">
                   <CornerDownRight aria-hidden="true" className="size-3 shrink-0" />
@@ -180,11 +189,11 @@ export function ChatBox({ ch, other, beforeSend }: { ch: Channel; other: string;
               <span className="flex items-center gap-2 text-[11px] text-faint">
                 {time(m.at)}
                 {m.edited && <span>edited</span>}
-                <button type="button" onClick={() => (setEditing(null), setRe(m))} className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 hover:text-fg focus:opacity-100">
+                <button type="button" onClick={() => (setEditing(null), setRe(m))} className="inline-flex items-center gap-0.5 hover:text-fg">
                   <Reply aria-hidden="true" className="size-3" /> Reply
                 </button>
                 {m.mine && (
-                  <button type="button" onClick={() => (setRe(null), setEditing(m), setText(m.text))} className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 hover:text-fg focus:opacity-100">
+                  <button type="button" onClick={() => (setRe(null), setEditing(m), setText(m.text))} className="inline-flex items-center gap-0.5 hover:text-fg">
                     <Pencil aria-hidden="true" className="size-3" /> Edit
                   </button>
                 )}
@@ -231,7 +240,7 @@ export function ChatBox({ ch, other, beforeSend }: { ch: Channel; other: string;
           <Lock aria-hidden="true" className="size-3" />
           {tooLong ? <span className="text-warn">Keep it under {MESSAGE_MAX} characters.</span> : "Encrypted in this browser. Relays carry it and can't read it, but they do see your IP address."}
         </span>
-        {error && <span className="text-sm text-bad">{error}</span>}
+        {error && <span role="alert" className="text-sm text-bad">{error}</span>}
       </form>
     </div>
   );

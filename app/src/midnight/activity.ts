@@ -21,6 +21,8 @@ export interface Snapshot {
   status: number;
   /** Notice given on a claim, which changes nothing else. */
   notice: bigint | null;
+  /** Reviewed work: the pseudonym it's assigned to. */
+  contributor: string | null;
 }
 
 /** One action on a contract, decoded: the state after it, as bounties by ID. */
@@ -44,6 +46,10 @@ export interface ActivityEvent {
   reward: bigint | null;
   /** The circuit that ran, or "deploy". */
   circuit: string;
+  /** Reviewed work: whom it was assigned to before or after this, so a contributor who lost it keeps their history. */
+  contributor: string | null;
+  /** Reviewed work: the status after it. */
+  status: number | null;
   text: string;
   at: number;
 }
@@ -76,7 +82,7 @@ export function snapshot(kind: FeedKind, address: string, data: ContractState["d
       : kind === "work"
         ? workViews(workLedger(data), address, null)
         : templateViews(kind, TEMPLATES[kind].ledger(data), address, null);
-  return new Map(views.map((v) => [v.idHex, { title: v.title, reward: v.reward, status: Number(v.status), notice: "notice" in v ? v.notice : null }]));
+  return new Map(views.map((v) => [v.idHex, { title: v.title, reward: v.reward, status: Number(v.status), notice: "notice" in v ? v.notice : null, contributor: "contributor" in v ? v.contributor : null }]));
 }
 
 /**
@@ -88,7 +94,7 @@ export function eventsFrom(steps: Step[]): ActivityEvent[] {
   const out: ActivityEvent[] = [];
   steps.forEach((s, i) => {
     const before = steps[i + 1];
-    const base = { kind: s.kind, address: s.address, at: s.at, circuit: s.circuit };
+    const base = { kind: s.kind, address: s.address, at: s.at, circuit: s.circuit, contributor: null, status: null };
     if (s.circuit === "deploy") {
       out.push({ ...base, key: `${s.hash}:deploy`, idHex: null, title: null, reward: null, text: s.kind === "answer" ? "Board started" : `${label(s.kind)} added to the board` });
       return;
@@ -98,7 +104,7 @@ export function eventsFrom(steps: Step[]): ActivityEvent[] {
     for (const [id, b] of s.bounties) {
       const was = before.bounties.get(id);
       if (was && was.status === b.status && was.notice === b.notice) continue;
-      out.push({ ...base, key: `${s.hash}:${id}`, idHex: id, title: b.title, reward: b.reward, text: texts[s.circuit] ?? s.circuit });
+      out.push({ ...base, key: `${s.hash}:${id}`, idHex: id, title: b.title, reward: b.reward, contributor: b.contributor ?? was?.contributor ?? null, status: b.status, text: texts[s.circuit] ?? s.circuit });
     }
   });
   return out;
@@ -158,8 +164,8 @@ export async function boardActivity(indexerUrl: string, contracts: { kind: FeedK
 
 // ---- one browser's view of the history ----
 
-/** How this browser stands to a bounty: it posted it, works on it, applied for it, or solved it. */
-export type Role = "poster" | "worker" | "applicant" | "solver";
+/** How this browser stands to a bounty: it posted it, works on it, applied for it, solved it, or settles its disputes. */
+export type Role = "poster" | "worker" | "applicant" | "solver" | "arbiter";
 
 /** What each circuit means to someone in each role. Missing ones say nothing new to that role. */
 const WORDS: Record<Role, Record<string, string>> = {
@@ -184,7 +190,6 @@ const WORDS: Record<Role, Record<string, string>> = {
     approve: "Your work was accepted: claim the reward",
     reject: "Your work wasn't accepted",
     overturn: "The rejection was overturned",
-    reopen: "It was reopened",
     collect: "You were paid",
     refund: "The reward was refunded to the poster",
   },
@@ -193,12 +198,19 @@ const WORDS: Record<Role, Record<string, string>> = {
     reopen: "It was reopened",
     refund: "The reward was refunded to the poster",
   },
+  arbiter: {
+    postWork: "You were named as arbiter",
+    reject: "Work was rejected: you can overturn it",
+    overturn: "You overturned the rejection",
+    collect: "The contributor was paid",
+  },
   solver: { submit: "You solved it and were paid" },
 };
 
 /** The chain event in this browser's words, or null when it says nothing new to it. */
 export function wording(e: ActivityEvent, role: Role): string | null {
   const circuit = e.circuit;
+  if (role === "worker" && circuit === "reopen") return "It was reopened for someone else";
   if (role === "poster" && circuit === "submit") return e.kind === "work" ? "Work was delivered: review it" : "Solved: the answer is ready to read";
   if (role === "poster" && (circuit === "postBounty" || circuit === "postWork")) return `You posted it${e.reward !== null ? ` with ${night(e.reward)} NIGHT` : ""}`;
   return WORDS[role][circuit] || null;

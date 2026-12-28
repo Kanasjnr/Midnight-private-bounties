@@ -1,5 +1,6 @@
 // Board codes and invite links.
 import { networkName } from "~/lib/format";
+import { cleanTitle } from "~/lib/sanitize";
 import { href } from "~/router";
 
 /** The addresses in a board's code. */
@@ -31,16 +32,30 @@ export function parseBoardCode(text: string): BoardCode | null {
 }
 
 /** What someone pastes to join a board: an invite link or a bare code. Says what's wrong when it's neither. */
-export function parseInvite(text: string, network: string): { code: BoardCode } | { error: string } {
-  const link = /#\/board\/([a-z]+)\/([^/?#\s]+)\/?\s*$/i.exec(text);
+export function parseInvite(text: string, network: string): { code: BoardCode; name?: string } | { error: string } {
+  const link = /#\/board\/([a-z]+)\/([^/?#\s]+)(?:\/([^/?#\s]+))?\/?\s*$/i.exec(text);
   const code = parseBoardCode(link ? link[2]! : text);
   if (!code) return { error: "That isn't an invite link or a board code. Copy the whole thing and try again." };
   const on = link?.[1]!.toLowerCase();
   if (on && on !== network) return { error: `That invite is for ${networkName(on)}, and your wallet is on ${networkName(network)}.` };
-  return { code };
+  const name = nameFrom(link?.[3]);
+  return name ? { code, name } : { code };
 }
 
-/** A link anyone can open, even without a wallet. */
-export function inviteLink(network: string, code: string): string {
-  return `${window.location.origin}${window.location.pathname}${href({ name: "open-board", network, code })}`;
+/** Longest board name an invite carries. */
+export const NAME_MAX = 40;
+
+/** The name in an invite link, or null. Whoever made the link wrote it: nothing checks it. */
+export function nameFrom(part: string | undefined): string | null {
+  if (!part) return null;
+  try {
+    return cleanTitle(decodeURIComponent(part)).slice(0, NAME_MAX) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** A link anyone can open, even without a wallet. `name` is what this browser calls the board. */
+export function inviteLink(network: string, code: string, name?: string | null): string {
+  return `${window.location.origin}${window.location.pathname}${href({ name: "open-board", network, code, ...(name ? { label: name } : {}) })}`;
 }

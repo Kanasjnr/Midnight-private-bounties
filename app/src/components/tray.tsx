@@ -6,13 +6,13 @@ import { ChevronDown, X } from "lucide-react";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { clockTime } from "~/lib/format";
 import { clockStore, useStore } from "~/lib/store";
-import { PHASES, useTx, type TxEntry, type TxPhase } from "~/tx";
+import { lastProofMs, PHASES, useTx, type TxEntry, type TxPhase } from "~/tx";
 import { Button, cx, Dot } from "~/components/ui";
 
 function phaseText(phase: TxPhase, wallet: boolean): string {
   switch (phase) {
     case "preparing":
-      return "running the circuit in your browser";
+      return "getting it ready in your browser";
     case "proving":
       return wallet ? "the wallet is making the proof" : "making the proof on your machine";
     case "wallet":
@@ -22,7 +22,7 @@ function phaseText(phase: TxPhase, wallet: boolean): string {
     case "sending":
       return "sending to the network";
     case "confirming":
-      return "waiting for a block";
+      return "waiting for the network to confirm it";
     case "resending":
       return "it didn't land, so it's being sent again; approve it in your wallet when it asks";
     case "waiting":
@@ -44,6 +44,12 @@ function Elapsed({ from, to }: { from: number; to?: number }) {
 
 function Ticking({ from }: { from: number }) {
   return <>{clock(useStore(ticker) - from)}</>;
+}
+
+/** How long the last proof took here, which is the best guess for this one. */
+function LastProof() {
+  const ms = lastProofMs();
+  return <span className="text-[13px] text-faint">{ms === null ? "This can take a minute or more" : `The last one took ${clock(ms)}`}</span>;
 }
 
 /** When the second step comes, and a countdown to it. */
@@ -144,17 +150,25 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
             {e.phase === "waiting" ? "" : `Step ${step + 1} of ${PHASES.length} · `}
             {phaseText(e.phase, wallet)}
           </span>
+          {e.phase === "proving" && !wallet && <LastProof />}
+          {e.landing === "checking" && <span className="text-[13px] text-muted">Checking whether it landed anyway…</span>}
           {e.phase === "waiting" && e.until !== undefined && <Until at={e.until} />}
         </>
       )}
       {e.state === "failed" && (
         <>
           <p className="m-0 text-[13px] break-words text-bad">{e.error}</p>
-          <p className="m-0 text-[13px] text-muted">{failedNote(e.phase, e.label)}</p>
+          <p className="m-0 text-[13px] text-muted">{failedNote(e)}</p>
+          {e.detail && (
+            <details className="text-[12px] text-faint">
+              <summary className="cursor-pointer hover:text-fg">Details for a bug report</summary>
+              <p className="m-0 mt-1 font-mono break-words">{e.detail}</p>
+            </details>
+          )}
           {e.retry && (
             <div>
               <Button size="sm" variant="ghost" onClick={e.retry}>
-                Retry
+                Try again
               </Button>
             </div>
           )}
@@ -170,9 +184,11 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
 }
 
 /** Whether anything could have been spent, from how far the call got. */
-function failedNote(phase: TxPhase, label: string): string {
-  if (phase === "confirming") return "It was sent, but the page couldn't see it land. Check the board before trying again.";
-  if (phase === "sending") return "It may or may not have been sent. Check the board before trying again.";
+function failedNote({ phase, label, landing, refused }: TxEntry): string {
+  if (landing === "no") return "The chain was checked and it isn't there, so nothing was paid.";
+  if (refused) return "It didn't go through, so nothing was paid.";
+  if (phase === "confirming") return "It was sent, but the page couldn't see it land. Look at the bounty before trying again.";
+  if (phase === "sending") return "It may or may not have been sent. Look at the bounty before trying again.";
   if (label === "Submitting answer") return "Your answer wasn't sent. If your commitment went in, a retry uses it again.";
   return "Nothing was sent, so nothing was spent.";
 }
@@ -184,6 +200,15 @@ function doneLabel(label: string): string {
     "Refunding the reward": "Reward refunded",
     "Claiming the reward": "Reward sent to your wallet",
     "Starting a board": "Board started",
+    "Posting work": "Work posted",
+    "Taking the work": "The work is yours",
+    "Assigning work": "Assigned",
+    "Submitting work": "Work delivered",
+    "Accepting the work": "Work accepted",
+    "Rejecting work": "Rejection recorded",
+    "Reopening work": "Work reopened",
+    "Giving notice": "Notice given",
+    "Overturning the rejection": "Rejection overturned",
   };
   return done[label] ?? `${label}: done`;
 }

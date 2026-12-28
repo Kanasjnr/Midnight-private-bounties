@@ -20,6 +20,11 @@ import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import { href, type Route } from "~/router";
 import { useTx } from "~/tx";
 import { useSession } from "~/session";
+import { useDraftField } from "~/lib/drafts";
+import { answerProgress } from "~/lib/progress";
+import { Cost } from "~/components/cost";
+import { ProgressLine } from "~/components/progress";
+import { Remind } from "~/components/remind";
 import { HalfDone, useHalfDone } from "~/components/half-done";
 import { Loading } from "~/pages/board";
 import { TemplateBounty } from "~/pages/template-bounty";
@@ -39,7 +44,7 @@ export function BountyPage({ route }: { route: Extract<Route, { name: "bounty" }
   // A factor or signed-record bounty: same route, the template's own contract.
   const slot = Object.values(templates).find((t) => t.address === route.address);
   if (slot) {
-    if (!slot.state) return <Loading what="Reading the board from the indexer" error={slot.joinError ?? slot.stateError?.message ?? null} />;
+    if (!slot.state) return <Loading what="Loading the bounty" error={slot.joinError ?? slot.stateError?.message ?? null} />;
     const v = slot.views.find((x) => x.idHex === route.id);
     if (!v) return <Elsewhere text="There's no bounty with this ID on this board." action="Back to the board" href={href({ name: "board" })} />;
     return <TemplateBounty slot={slot} v={v} />;
@@ -55,7 +60,7 @@ export function BountyPage({ route }: { route: Extract<Route, { name: "bounty" }
       />
     );
   }
-  if (!state) return <Loading what="Reading the board from the indexer" error={deployment.error} />;
+  if (!state) return <Loading what="Loading the bounty" error={deployment.error} />;
   const b = views.find((v) => v.idHex === route.id);
   if (!b) return <Elsewhere text="There's no bounty with this ID on this board." action="Back to the board" href={href({ name: "board" })} />;
   return b.mine ? <PosterView b={b} /> : <SolverView b={b} />;
@@ -125,7 +130,7 @@ function Details({ b, extra }: { b: BountyView; extra?: [ReactNode, ReactNode][]
             </span>,
           ],
           ...(b.postedAt !== null ? ([["Posted", ago(b.postedAt, now)]] as [ReactNode, ReactNode][]) : []),
-          ["Template", "Preimage"],
+          ["Kind", "Secret answer"],
           ...(extra ?? []),
           [
             "Bounty ID",
@@ -141,12 +146,13 @@ function Details({ b, extra }: { b: BountyView; extra?: [ReactNode, ReactNode][]
 }
 
 function SolverView({ b }: { b: BountyView }) {
-  const { state, addressText, deployment, boardAddress: address, now, run, solvedHere, hidden } = useSession();
+  const { state, addressText, deployment, boardAddress: address, now, run, solvedHere, hidden, draft } = useSession();
   const payout = usePayout();
   const { proving } = useMidnightProviders();
   const tx = useTx();
   const half = useHalfDone(b.idHex);
-  const [answer, setAnswer] = useState("");
+  const d = draft(`solve:${b.idHex}`);
+  const [answer, setAnswer] = useDraftField(d, "answer", "");
   const { contract, providers, busy } = deployment;
   if (!state || !address) return null;
 
@@ -175,7 +181,7 @@ function SolverView({ b }: { b: BountyView }) {
     });
     if (ok) {
       solvedHere.add(b.idHex);
-      setAnswer("");
+      d.clear();
     }
   };
 
@@ -211,6 +217,7 @@ function SolverView({ b }: { b: BountyView }) {
       }
     >
       <Heading b={b} />
+      <ProgressLine p={answerProgress({ ...b, read: false, readyAt: half.at === null || solvedByMe ? null : half.at + 20n }, now)} />
       <section aria-labelledby="checked" className="flex flex-col gap-2">
         <h2 id="checked" className="m-0 text-lg font-semibold">
           How your answer is checked
@@ -233,7 +240,7 @@ function SolverView({ b }: { b: BountyView }) {
       ) : (
         <WalletGate doing="solve it">
         <section aria-labelledby="answer-label" className="flex flex-col gap-3">
-          {half.at !== null && busy === null && <HalfDone at={half.at} now={now} answer="Type the same answer again" />}
+          {half.at !== null && busy === null && <HalfDone at={half.at} now={now} answer={answer ? "Your answer is still here. Check it" : "Type the same answer again"} />}
           <div className={cx("flex flex-col rounded-lg border bg-surface", err === null ? "border-ok-line" : "border-line")}>
             <label id="answer-label" htmlFor="answer" className="px-4 pt-3 text-sm font-medium">
               Your answer
@@ -252,19 +259,23 @@ function SolverView({ b }: { b: BountyView }) {
                 {check.text}
               </span>
               <Button disabled={err !== null || busy !== null || !contract} busy={busy === "Submitting answer"} onClick={() => void submit()}>
-                Prove and submit
+                Submit answer
               </Button>
             </div>
           </div>
           {proving.mode === "wallet" && (
             <p className="m-0 text-sm text-warn">
-              Your wallet is set to make the proof, so it sees your answer. <a href={href({ name: "settings" })} className="text-link">Prove on this machine</a> to keep it here.
+              Your wallet is set to make the proof, so it sees your answer. <a href={href({ name: "settings" })} className="text-link">Make proofs on this computer</a> to keep it here.
             </p>
           )}
           <p className="m-0 text-sm text-faint">
             Two approvals in your wallet, about {span(state.commitDelay + COMMIT_LANDING)} apart, so nobody can copy your answer. If it's right,
-            the {night(b.reward)} NIGHT goes to your wallet with the second one. Keep this tab open. You need a few DUST for the fees, and no NIGHT.
+            the {night(b.reward)} NIGHT goes to your wallet with the second one. Keep this tab open. You don't need any NIGHT.
           </p>
+          <p className="m-0 text-sm text-warn">
+            The first right answer to land wins. Someone else can still get there before your second approval, and then you've paid the fees for nothing.
+          </p>
+          <Cost fee="solve" />
         </section>
         </WalletGate>
       )}
@@ -290,7 +301,7 @@ function PosterView({ b }: { b: BountyView }) {
   const decrypt = async () => {
     setFailed(null);
     if (!ps?.posterSeed) {
-      setFailed("This browser's store has no key for this board. Was it posted from another browser or wallet account?");
+      setFailed("This browser has no key for this board. Was it posted from another browser or wallet account?");
       return;
     }
     try {
@@ -332,6 +343,7 @@ function PosterView({ b }: { b: BountyView }) {
       }
     >
       <Heading b={b} mine />
+      <ProgressLine p={answerProgress({ ...b, read: read.set.has(b.idHex), readyAt: null }, now)} />
 
       {b.status === Status.SOLVED && (
         <section aria-labelledby="ans" className="flex flex-col gap-3">
@@ -342,12 +354,12 @@ function PosterView({ b }: { b: BountyView }) {
             <Panel className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
               <span className="text-sm text-muted">Someone solved it and was paid. Their answer is on chain, encrypted to you.</span>
               <Button disabled={decryptErr !== null} onClick={() => void decrypt()}>
-                Decrypt here
+                Open the answer
               </Button>
             </Panel>
           ) : (
             <Panel tone="navy" className="flex flex-col gap-3 px-5 py-4">
-              <span className="text-[13px] text-private">Decrypted in this browser. Only you can read it.</span>
+              <span className="text-[13px] text-private">Opened in this browser. Only you can read it.</span>
               <p className="m-0 font-mono text-lg break-words whitespace-pre-wrap">{plain}</p>
               <span className={cx("inline-flex items-center gap-2 text-sm", matches ? "text-ok" : "text-warn")}>
                 <Dot tone={matches ? "ok" : "warn"} />
@@ -373,6 +385,7 @@ function PosterView({ b }: { b: BountyView }) {
             The reward is locked in the contract until someone solves it or the deadline passes, in {span(b.deadline - now)}. You can't
             cancel early. If nobody solves it, the refund appears here.
           </p>
+          <Remind id={b.idHex} at={b.deadline} title={`Bounty ends: ${title}`} />
           <div className="flex items-center gap-2 text-sm">
             <span className="text-muted">Link to share</span>
             <CopyButton text={link} label="Copy link to share" />

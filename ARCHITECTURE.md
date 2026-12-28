@@ -132,7 +132,7 @@ Submitted or approved work is refundable only once the collect-by time has passe
 | Review clock | `submit` sets review-by. The poster can approve or reject until then, and neither works later. After it, `collect` works without an approval |
 | Submission | A link, encrypted to the poster with the existing key exchange and keystream. The four field elements hold about 124 bytes, enough for a link; notes go in messages |
 | Payout | `approve` moves no money. The contributor then calls `collect`, naming the wallet to pay, and the contract sends the reward there. A separate step, so the contributor chooses the wallet and it works the same when the poster never reviews. In `private-payout/` the contributor's fresh coin is merged first instead, which passed the Q2 leak checks on a devnet (2026-11-02) |
-| Arbiter | Optional, named at post time, with the same id on every bounty because it's a known party. Its only power is to overturn a rejection within the appeal window. Without an arbiter, a rejection reopens the work at once |
+| Arbiter | Optional, named at post time, with the same id on every bounty because it's a known party. Its only power is to overturn a rejection within the appeal window. Without an arbiter, a rejection reopens the work at once, and the contributor can't appeal: the app says so before anyone takes the work on. A poster names an arbiter with a code the arbiter gives them (their id and a contact key). The key is kept on the last line of the public description, so the contributor can send the arbiter the delivered link, encrypted, and ask them to look. Nothing on chain proves that link is the one that was submitted |
 | Locked rewards | Submitted work can't be refunded, so a contributor who submits and never collects leaves the reward locked for good. **Built:** each deployment sets a `collectWindow`. The contributor must collect before `until + collectWindow` (review-by, or appeal-by after an overturn), and after that the poster can `refund` submitted or approved work. The delivery, review and appeal windows are capped at a year. Since 2026-12-27 the constructor also requires `collectWindow` and `slack` to be above zero, with `collectWindow` at most a year and `slack` at most a day, so these times can't overflow (section 22, F2) |
 | Squatting | In first-to-claim mode, one person can claim, let the window run out, and claim again, keeping a bounty blocked for one fee per window. **Decided (2026-11-01):** no claim deposit, so contributors never need tokens up front. Instead, applicant mode, where the poster picks, is the default, and first to claim is an option for small, well-defined tasks. In first-to-claim mode the poster can also `release` an assignment while nothing has been submitted. Since the third audit (M2) that is notice, not an instant release: it always leaves at least `slack`, after which anyone can `reopen` the work. The notice has its own ledger entry, so it can't invalidate a `submit` that was already proved. An instant release let a poster read a pending delivery and drop the claim before it landed. `release` is poster only, first-to-claim only, and only while the work is assigned |
 | Messages | **Decided (2026-11-03): public Nostr relays (Q15).** Encrypted between the poster's and the contributor's per-bounty keys, signed with a Nostr key derived from each side's per-bounty key, and tagged with a thread ID derived from their shared key. The app writes to four or five relays and merges what comes back. No contract change, no fees, no server. Relays see the IP, timing and message count, and never the text. They can tell which bounties one browser follows, so they can link a poster's bounties to each other and to an IP address. Separate connections wouldn't change that, because the address is the same; the app warns before posting, and hiding it takes Tor or a VPN (third audit, M5). Chosen over on-chain messages (a transaction each) and Waku (its JS SDK looks unmaintained) |
@@ -483,7 +483,7 @@ flowchart TD
 The app (`app/`) has the board (both kinds, all four templates), a step-by-step setup, board settings, choosing the kind, posting
 with every template, the bounty page for solver and poster, the reviewed-work page for every role
 (apply with an application code, take on, submit, review, claim the reward, refund, overturn, reopen), My
-bounties, an issuer page that signs records into files, key backup and restore, read-only browsing with no wallet (on networks with a public indexer), a personal activity feed (Q14, with new applications and messages decrypted in the browser), and chat for reviewed work over Nostr relays (Q15).
+bounties (your turn, waiting, finished), an issuer page that signs records into files, key backup and restore, read-only browsing with no wallet (on networks with a public indexer), a personal activity feed (Q14, with new applications and messages decrypted in the browser), and chat for reviewed work over Nostr relays (Q15), between the poster and a contributor, and between either of them and the arbiter.
 Still to build: profiles beyond what an application carries ([app/README.md](app/README.md)).
 
 | Screen | Data source | Midnight piece |
@@ -695,6 +695,8 @@ flowchart LR
 | Reviewed work: the submission and messages | Ciphertext to the poster; messages between the two parties' keys, carried by Nostr relays. Relays see the connecting IP, timing and ciphertext. Each bounty's inbox tag can be computed from the public bounty, so someone reading the chain and the relays can count a bounty's applications (not who sent them, or what they say). A relay can also tell which bounties one browser follows, and so connect a poster's IP address to their bounties and the wallet on them (third audit, M5). A thread's tag can only be computed by its two parties |
 | Commitments (preimage, factor) | A digest and a time are public. Which bounty it's for, and the answer, aren't; the timing next to a later `submit` can suggest the bounty |
 | Reviewed work: actions | Public, like every circuit name: assigned, submitted, approved, rejected, paid |
+| Reviewed work: an appeal | The delivered link and messages go to the arbiter encrypted, over the same relays. The arbiter's id and contact key are public and the same on every bounty that names them |
+| What someone typed but didn't send | Their browser only, encrypted with a key made from the account's identity secret |
 | Metadata | Timing and transaction graph. Not hidden by the app |
 
 ## 15. Threat model
@@ -999,3 +1001,20 @@ assigned, submitted, accepted and claimed. The calls with room in their limit co
 
 🔬 Open with 1AM: a refund, factor and signed-record bounties, a resend (1AM may go on counting a dropped transaction as
 pending), and whether posting all of a wallet's NIGHT leaves enough DUST for its next transaction.
+
+**App changes after that run (2026-12-28).** A walk through every role found places where the app was right on chain but
+left someone stuck. These are app changes only; the contracts are the same:
+
+| Was | Now |
+|---|---|
+| A contributor whose work was rejected saw the bounty reopen, with no word to them | They're told, see what they sent, and keep the chat. The poster has to give a reason, which goes to them privately |
+| An arbiter had to find the work and judge it without seeing it | It's in their My bounties and the bell, the contributor can send them the work, and both sides can write to them |
+| Changing the wallet's account left the old one's page open | The page stops until the wallet is back or the person moves to the new account, and it's checked again before each approval |
+| Marks such as "backed up" were shared by every account in a browser | They're kept per account |
+| A reload lost a typed answer, or a long post | Drafts are kept, encrypted |
+| A transaction that failed after sending might have landed, so it couldn't be retried safely | The app looks for its result on chain first |
+| Fees showed up first in the wallet | Each step shows its fee, from the Preprod costs above, and warns when the DUST is short |
+| A review time running out was silent | Deadlines show in the bell, and can go in a calendar file |
+
+They were checked by unit tests and by walking the app against the compiled contracts in memory, with a stand-in wallet.
+🔬 Still to do with 1AM.

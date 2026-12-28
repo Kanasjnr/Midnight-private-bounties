@@ -5,6 +5,7 @@ import type { Session } from "~/session";
 
 const { session, remembered } = vi.hoisted(() => ({ session: {} as Partial<Session>, remembered: new Map<string, string>() }));
 vi.mock("~/session", () => ({ useSession: () => session, rememberPayment: (id: string, to: string) => remembered.set(id, to) }));
+vi.mock("@/providers/midnight-providers", () => ({ useMidnightProviders: () => ({ proving: { mode: "wallet", proofServerUrl: "" }, setProving: () => {} }) }));
 import { Paid, Refund, RewardField, usePayout } from "~/components/money";
 
 const NIGHT = 1_000_000n;

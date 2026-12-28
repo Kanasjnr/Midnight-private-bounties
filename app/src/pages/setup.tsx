@@ -24,7 +24,10 @@ import {
 import { removeLocalValue } from "~/hooks/use-local-value";
 import { useProofServer } from "~/hooks/use-proof-server";
 import { parseInvite } from "~/lib/board-code";
+import { backupMarks } from "~/lib/account";
+import { covers } from "~/lib/fees";
 import { networkName } from "~/lib/format";
+import { STARTER_BOARDS } from "~/lib/starter";
 import { setupStage } from "~/lib/setup-stage";
 import { constantStore, promiseStore, settledStore, useStore, type Settled } from "~/lib/store";
 import { accountIdOf, clearKeys, hasKeys } from "~/midnight/key-store";
@@ -37,7 +40,7 @@ const NO_ADDRESS = constantStore<string | null>(null);
 export function SetupPage() {
   const wallet = useWallet();
   const { locked, proving, setProving, providers, error: providersError, unlock, unlockError } = useMidnightProviders();
-  const { dust, deployment, boardAddress, network, creation, openBoard } = useSession();
+  const { account, dust, deployment, boardAddress, network, creation, openBoard } = useSession();
   const server = useProofServer(proving.mode === "local" ? proving.proofServerUrl : null, 3_000);
   const [skipped, setSkipped] = useState({ helper: false, dust: false });
   const [forgot, setForgot] = useState(false);
@@ -76,11 +79,12 @@ export function SetupPage() {
   // An invite has already picked the board, so there's no step for it.
   const steps = boardAddress !== null ? 2 : 3;
   const frame = { network };
+  const starter = STARTER_BOARDS[network];
 
   const join = (text: string): string | null => {
     const invite = parseInvite(text, network);
     if ("error" in invite) return invite.error;
-    openBoard(invite.code);
+    openBoard(invite.code, invite.name);
     return null;
   };
 
@@ -92,8 +96,9 @@ export function SetupPage() {
       await clearKeys(await accountIdOf(api));
       // Whatever was backed up, this browser's next keys aren't.
       for (const id of NETWORK_IDS) {
-        removeLocalValue(`private-bounties-app:backed-up:${id}`);
-        removeLocalValue(`private-bounties-app:backed-up-at:${id}`);
+        const marks = backupMarks(id, account);
+        removeLocalValue(marks.set);
+        removeLocalValue(marks.at);
       }
       setForgot(false);
       setTyped("");
@@ -184,6 +189,8 @@ export function SetupPage() {
             onCreate={() => void creation.start()}
             canCreate={creation.ready}
             noDust={dust?.balance === 0n}
+            lowDust={covers(dust?.balance ?? null, "board") === false}
+            starter={starter && { name: starter.name, onOpen: () => join(starter.code) }}
             error={deployment.error}
           />
         </SetupFrame>

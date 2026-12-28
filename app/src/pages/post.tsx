@@ -22,6 +22,9 @@ import { night, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
+import { useDraftField } from "~/lib/drafts";
+import { postedAnswer, type Posted } from "~/midnight/landed";
+import { Cost } from "~/components/cost";
 import { Loading } from "~/pages/board";
 import { TemplatePostForm } from "~/pages/post-template";
 import { NOT_ENOUGH, PublicPost, RewardField, useReward } from "~/components/money";
@@ -57,18 +60,18 @@ export function PostPage() {
   if (status !== "connected" || locked || !deployment.address) {
     return (
       <div className="flex flex-col items-start gap-4 py-16">
-        <p className="m-0 text-lg text-muted">Posting needs a wallet, an unlocked store and a board.</p>
+        <p className="m-0 text-lg text-muted">To post, connect a wallet, enter your passphrase and open a board.</p>
         <LinkButton href={href({ name: "setup" })}>Get set up</LinkButton>
       </div>
     );
   }
-  if (!state) return <Loading what="Reading the board from the indexer" error={deployment.error} />;
+  if (!state) return <Loading what="Loading the board" error={deployment.error} />;
   return <TemplateChoice />;
 }
 
 const CHOICES = [
-  ["preimage", "Preimage", "Solvers find a word or phrase; only its hash is public"],
-  ["factor", "Factor", "Solvers find two factors of a number you publish"],
+  ["preimage", "Secret answer", "Solvers find a word or phrase that you already know"],
+  ["factor", "Factors", "Solvers find two factors of a number you publish"],
   ["signed", "Signed record", "Solvers hold a record an issuer signed, meeting a threshold"],
 ] as const;
 
@@ -82,7 +85,7 @@ function TemplateChoice() {
     <div className="flex flex-col gap-8">
       <header className="flex flex-col gap-4">
         <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">A question with a checked answer</h1>
-        <div role="group" aria-label="Template" className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3">
+        <div role="group" aria-label="How the answer is checked" className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3">
           {CHOICES.map(([k, label, about]) => (
             <button
               key={k}
@@ -101,10 +104,10 @@ function TemplateChoice() {
         <PostForm />
       ) : !slot.address ? (
         <p className="m-0 text-muted">
-          This board has no {t === "factor" ? "factor" : "signed-record"} contract yet. <a href={href({ name: "settings" })} className="text-link">Add one in board settings</a>.
+          This board doesn't have {t === "factor" ? "factor" : "signed-record"} bounties yet. <a href={href({ name: "settings" })} className="text-link">Add them in board settings</a>.
         </p>
       ) : !slot.state ? (
-        <Loading what="Reading the contract from the indexer" error={slot.joinError ?? slot.stateError?.message ?? null} />
+        <Loading what="Loading the board" error={slot.joinError ?? slot.stateError?.message ?? null} />
       ) : (
         <TemplatePostForm key={t} t={t} />
       )}
@@ -113,15 +116,17 @@ function TemplateChoice() {
 }
 
 function PostForm() {
-  const { state, deployment, views, now, payTo, run } = useSession();
+  const { state, deployment, views, now, payTo, run, draft } = useSession();
+  const d = draft("post-answer");
   const { proving } = useMidnightProviders();
   const [step, setStep] = useState<"edit" | "review">("edit");
-  const [title, setTitle] = useState("");
-  const [details, setDetails] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [reward, setReward] = useState("100");
-  const [preset, setPreset] = useState<string>("24 hours");
-  const [customHours, setCustomHours] = useState("48");
+  // Kept if they leave the page, sealed with this account's keys: the answer is in here.
+  const [title, setTitle] = useDraftField(d, "title", "");
+  const [details, setDetails] = useDraftField(d, "details", "");
+  const [answer, setAnswer] = useDraftField(d, "answer", "");
+  const [reward, setReward] = useDraftField(d, "reward", "100");
+  const [preset, setPreset] = useDraftField(d, "preset", "24 hours");
+  const [customHours, setCustomHours] = useDraftField(d, "hours", "48");
   // The same for every try at this post, so a late one can't lock a second reward.
   const [salt] = useState(randomBytes32);
   if (!state) return null;
@@ -150,14 +155,14 @@ function PostForm() {
 
   const post = async () => {
     if (!contract || !providers || !address || parsedReward === null) return;
-    const out = await run(
+    const out = await run<Posted>(
       "Posting bounty",
       cleanTitle(title),
       async () => postNewBounty(contract, providers, address, { title, details, answer, reward: parsedReward, deadline, postedAt, salt, refundTo: await payTo() }),
-      { once: true, href: (r) => href({ name: "bounty", address, id: toHex(r.id) }) },
+      { once: true, href: (r) => href({ name: "bounty", address, id: toHex(r.id) }), landed: () => postedAnswer(providers, address, salt) },
     );
     if (out) {
-      setAnswer("");
+      d.clear();
       go({ name: "bounty", address, id: toHex(out.id) });
     }
   };
@@ -278,6 +283,7 @@ function PostForm() {
               ))}
             </dl>
             <PublicPost />
+            <Cost fee="post" />
             {proving.mode === "wallet" && (
               <p className="m-0 text-sm text-warn">Your wallet is set to make the proof, so it sees this bounty's key and the secret that marks it as yours.</p>
             )}
