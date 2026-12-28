@@ -18,15 +18,15 @@ The app's own code is under `~/…` (`src/`).
 | Route | Screen |
 |---|---|
 | `#/` | The board: totals, open and closed bounties, search and sort, what needs you, proving status |
-| `#/setup` | One screen at a time, and only the ones this browser needs: wallet, passphrase, then the proof server or DUST if either is missing, then a board (from an invite, or a new one). It leads back to the bounty that sent you there |
-| `#/settings` | Board settings: the invite link, the board's other bounty types, where proofs are made, the backup, and changing boards |
+| `#/setup` | One screen at a time, and only the ones this browser needs: wallet, passphrase, then the proof server or DUST if either is missing, then a board (from an invite, or a new one). An invite to a board that's already open adds the kinds of bounty this browser didn't know. It leads back to the bounty that sent you there |
+| `#/settings` | Board settings: the board's name and invite link, your arbiter code, the board's other bounty types, where proofs are made, the backup, and changing boards |
 | `#/post` | Choose the kind: reviewed work or a verified answer |
 | `#/post/answer` | Post a verified answer: pick the template (preimage, factor or signed record), fill in its checker (the answer, N, or the issuer, record type, field and threshold), then review |
 | `#/post/work` | Post reviewed work: the reward, who works on it (applicants or first to claim), the delivery and review windows, the final deadline, an optional arbiter, then a review |
-| `#/b/<contract>/<id>` | One verified-answer bounty, of any template. Solvers check their answer (a phrase, two factors, or a signed-record file) in the browser, then prove and submit; posters decrypt what was sent here. After the deadline, anyone can send the reward back to the poster's wallet |
+| `#/b/<contract>/<id>` | One verified-answer bounty, of any template. Solvers check their answer (a phrase, two factors, or a signed-record file) in the browser, then submit; posters open what was sent here. After the deadline, anyone can send the reward back to the poster's wallet |
 | `#/issue` | For issuers: make a signing key, sign records into files for their holders |
-| `#/w/<contract>/<id>` | One piece of reviewed work, by role. Anyone applies (an application code) or takes it on; the assigned contributor submits a link, and claims the reward once it's accepted; the poster reads applications, assigns, gives notice, decrypts the link, accepts or rejects, and refunds an unearned reward; the arbiter overturns a rejection; anyone reopens work whose window ran out |
-| `#/mine` | Posted by you, working on, and paid to you here, with what needs you first |
+| `#/w/<contract>/<id>` | One piece of reviewed work, by role. Anyone applies (an application code) or takes it on; the assigned contributor submits a link, and claims the reward once it's accepted; the poster reads applications, assigns, gives notice, opens the link, accepts or rejects with a reason, and refunds an unearned reward; the arbiter reads what the contributor sends them and overturns a rejection; anyone reopens work whose window ran out |
+| `#/mine` | What this account posted, applied for, works on, arbitrates or solved: your turn, waiting, finished |
 
 A board is up to four contracts, all paying in NIGHT: the preimage,
 reviewed-work, factor and signed-record templates. Its code is their
@@ -80,8 +80,8 @@ holds the reward field, the refund and the payment notes.
   blocked when another bounty on the board has the same answer hash.
 - **Decrypted answers are re-checked** against the hash the bounty was posted
   with.
-- **Per-browser marks** in localStorage, per network and board: hidden
-  bounties, answers already read, bounties solved here. Losing them loses
+- **Per-account marks** in localStorage, per network, board and wallet account: hidden
+  bounties, answers already read, bounties solved, applied for or worked on. Losing them loses
   only the marks, never keys or funds.
 - **Key backup** (`#/backup`, from the account menu). One file holds the
   private state of every contract on the board, exported by midnight-js and
@@ -91,6 +91,19 @@ holds the reward field, the refund and the payment notes.
   account menu shows a dot until the board's contracts are all in a backup
   made here. Tested against midnight-js's level store in
   `src/__tests__/backup.test.ts`.
+- **Drafts** (`src/lib/drafts.ts`). What someone typed but didn't send survives a
+  reload: posts, applications, and the answer to a solve that's half done. They're
+  encrypted with a key made from the account's identity secret, so they open only
+  after the passphrase, and they're removed once sent.
+- **The wallet's account is watched** (`src/session.tsx`). If it changes, a dialog
+  covers the page, and every wallet request checks it again.
+- **A failed transaction is looked for on chain** (`landed` in `src/tx.tsx`,
+  `src/midnight/landed.ts`) before the tray offers to send it again.
+- **Fees up front** (`src/lib/fees.ts`): what each step cost on Preprod on
+  2026-12-28. Steps that weren't measured there use a slightly higher guess.
+- **Arbiters are named by a code** (`pbarb1.<id>.<key>`), from their board
+  settings. The key goes on the last line of the public description, hidden when
+  shown, so the contributor and the poster can both write to them.
 - **Browsing without a wallet.** On Preview and the local devnet the board,
   bounty and work pages read straight from the network's public indexer
   (`src/midnight/read-only.ts`), with the actions replaced by a prompt to
@@ -142,7 +155,7 @@ holds the reward field, the refund and the payment notes.
 
 ## Not yet
 
-Contributor profiles beyond what an application includes (and verified GitHub), and light mode. Its store is separate from `../ui`'s: a different port is a
+Contributor profiles beyond what an application includes (and verified GitHub). Its store is separate from `../ui`'s: a different port is a
 different origin, so keys made on one page don't show on the other.
 
 ## Run
@@ -166,6 +179,7 @@ npm run dev -w @midnight-ntwrk/example-private-bounties-app     # http://localho
 
 ## Verification
 
-Typecheck, unit tests and the production bundle pass. Nothing has run
-against a wallet yet: both kinds' flows need a run on Preview with two wallet
-accounts, as `../ui` had in spike Q6.
+Typecheck, unit tests and the production bundle pass. With 1AM on Preprod
+(2026-12-28), a verified answer went from post to paid, and reviewed work from
+post to claimed. Refunds, rejections, arbiters, factor and signed-record
+bounties haven't run with a wallet yet.
