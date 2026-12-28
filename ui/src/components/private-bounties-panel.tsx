@@ -47,7 +47,9 @@ import {
   postTime,
   parseAmount,
   parseNight,
+  commitDelayError,
   postNewBounty,
+  randomBytes32,
   readAnswer,
   readPrivateState,
   refund,
@@ -302,6 +304,8 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; n
   const { providers, contract, address, busy } = deployment;
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
+  // The same for every try at this post, so a late one can't lock a second reward.
+  const [salt, setSalt] = useState(randomBytes32);
   const [answer, setAnswer] = useState("");
   const [reward, setReward] = useState("100");
   const [minutes, setMinutes] = useState("60");
@@ -311,7 +315,7 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; n
   const postedAt = postTime(Number(now) * 1000);
   const deadline = parsedMinutes === null ? null : now + parsedMinutes * 60n;
   const termsError =
-    state && parsedReward !== null && deadline !== null ? postError(state, parsedReward, deadline, postedAt) : null;
+    state && parsedReward !== null && deadline !== null ? commitDelayError(state) ?? postError(state, parsedReward, deadline, postedAt) : null;
   const ready =
     listingError(title, details) === null && answer.trim().length > 0 && deadline !== null && parsedReward !== null &&
     termsError === null;
@@ -365,8 +369,10 @@ function PostCard(props: { deployment: BountyDeployment; state: Ledger | null; n
                   reward: parsedReward,
                   deadline,
                   postedAt,
+                  salt,
                   refundTo: await walletUserAddress(connectedApi, deployment.networkId),
                 });
+                setSalt(randomBytes32());
                 setTitle("");
                 setDetails("");
                 setAnswer("");

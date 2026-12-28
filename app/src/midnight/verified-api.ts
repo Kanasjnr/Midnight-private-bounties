@@ -18,7 +18,8 @@ import { map, type Observable } from "rxjs";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import * as Signed from "../../../contract/managed/bounty_signed_record/contract/index.js";
 import { assertSafeBoard, deployImmutable, type Template as BoardTemplate } from "../../../contract/deploy.js";
-import { retryRefused } from "../../../contract/retry.js";
+import { retryRefused, SETTLED } from "../../../contract/retry.js";
+import { landedLate, withRoom } from "../../../contract/room.js";
 import { cleanTitle } from "~/lib/sanitize";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { signRecord } from "../../../contract/signing.js";
@@ -27,18 +28,24 @@ import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/c
 import type { UserAddressValue } from "@/lib/addresses";
 import { contractStateData, type ContractProviders } from "@/midnight/providers";
 import {
+  alreadyPosted,
   listingError,
   MIN_REWARD,
   MIN_WINDOW,
   MAX_OPEN,
   COMMIT_DELAY,
-  assertCommitDelay,
   assertTimeToSubmit,
+  clearLeftovers,
+  clockSeconds,
+  commitDelayError,
   commitTo,
   newPrivateState,
+  PAST_DEADLINE,
   posterPseudonym,
   postTime,
   randomBytes32,
+  ROOMY,
+  SUBMIT_TRIES,
   Status,
 } from "@/midnight/private-bounties-api";
 
@@ -88,21 +95,32 @@ export async function deployTemplate(t: Template, providers: TemplateProviders) 
     initialPrivateState: newPrivateState(),
     args: [MIN_REWARD, MIN_WINDOW, ...(t === "factor" ? [COMMIT_DELAY] : [])],
   });
-  return { contract: deployed as unknown as TemplateContract, address: (deployed as { deployTxData: { public: { contractAddress: string } } }).deployTxData.public.contractAddress };
+  const address = (deployed as { deployTxData: { public: { contractAddress: string } } }).deployTxData.public.contractAddress;
+  return { contract: roomy(t, deployed as unknown as TemplateContract, providers, address), address };
+}
+
+const roomy = (t: Template, found: TemplateContract, providers: TemplateProviders, contractAddress: ContractAddress): TemplateContract =>
+  withRoom(found, providers, { compiledContract: TEMPLATES[t].compiled, contractAddress, privateStateId: PRIVATE_STATE_ID }, t === "factor" ? ROOMY : ["submit"]);
+
+/** Throws unless the contract is one this app deploys. Needs only an indexer. */
+export async function checkTemplate(t: Template, providers: Pick<TemplateProviders, "publicDataProvider">, address: ContractAddress): Promise<void> {
+  if (t === "factor") await assertSafeBoard(providers, TEMPLATES.factor.compiled, address, TEMPLATES.factor.board);
+  else await assertSafeBoard(providers, TEMPLATES.signed.compiled, address, TEMPLATES.signed.board);
 }
 
 /** Join by address, reusing this browser's private state for it when there is one. */
 export async function joinTemplate(t: Template, providers: TemplateProviders, address: ContractAddress): Promise<TemplateContract> {
-  if (t === "factor") assertCommitDelay(await assertSafeBoard(providers, TEMPLATES.factor.compiled, address, TEMPLATES.factor.board));
-  else await assertSafeBoard(providers, TEMPLATES.signed.compiled, address, TEMPLATES.signed.board);
-  const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
+  await checkTemplate(t, providers, address);
+  const store = providers.privateStateProvider.forContract(address);
+  const stored = await store.get(PRIVATE_STATE_ID);
+  if (stored !== null) await clearLeftovers(store, stored);
   const found = await findDeployedContract(providers as never, {
     compiledContract: TEMPLATES[t].compiled as never,
     contractAddress: address,
     privateStateId: PRIVATE_STATE_ID,
     ...(stored === null ? { initialPrivateState: newPrivateState() } : {}),
   } as never);
-  return found as unknown as TemplateContract;
+  return roomy(t, found as unknown as TemplateContract, providers, address);
 }
 
 export async function readTemplateState(providers: TemplateProviders, address: ContractAddress): Promise<PrivateBountiesPrivateState | null> {
@@ -196,11 +214,27 @@ export function recordFromFile(text: string): SignedRecord {
     return BigInt(v);
   };
   if (o.kind !== FILE_KIND || !Array.isArray(o.record) || o.record.length !== 4) throw new Error("That isn't a signed-record file");
+  const point = (p?: { x?: unknown; y?: unknown }) => {
+    const at = { x: num(p?.x), y: num(p?.y) };
+    // The circuits crash on a point off the curve, with an unreadable error.
+    if (!onCurve(at)) throw new Error("That signed-record file is damaged");
+    return at;
+  };
   return {
     record: o.record.map(num),
-    issuerPk: { x: num(o.issuer?.x), y: num(o.issuer?.y) },
-    signature: { announcement: { x: num(o.signature?.announcement?.x), y: num(o.signature?.announcement?.y) }, response: num(o.signature?.response) },
+    issuerPk: point(o.issuer),
+    signature: { announcement: point(o.signature?.announcement), response: num(o.signature?.response) },
   };
+}
+
+/** The field the circuits compute in: BLS12-381's scalar field. */
+const FIELD = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+
+/** Whether a point is on Jubjub: -x² + y² = 1 + d·x²·y², with d = -10240/10241. */
+export function onCurve({ x, y }: { x: bigint; y: bigint }): boolean {
+  if (x >= FIELD || y >= FIELD) return false;
+  const [xx, yy] = [(x * x) % FIELD, (y * y) % FIELD];
+  return ((yy - xx - 1n) * 10241n + 10240n * ((xx * yy) % FIELD)) % FIELD === 0n;
 }
 
 /** An issuer key pair, made in this browser. */
@@ -323,6 +357,8 @@ export interface TemplatePost {
   reward: bigint;
   deadline: bigint;
   postedAt?: bigint;
+  /** As NewBounty's: the same for every try at one post. */
+  salt?: Uint8Array;
   n?: bigint;
   rule?: { issuerPk: { x: bigint; y: bigint }; schema: bigint; field: number; threshold: bigint };
 }
@@ -330,6 +366,8 @@ export interface TemplatePost {
 export function templatePostError(t: Template, state: TemplateLedger, p: TemplatePost, now: bigint): string | null {
   const text = listingError(p.title, p.details);
   if (text) return text;
+  const old = "commitDelay" in state ? commitDelayError(state) : null;
+  if (old) return old;
   if (t === "factor") {
     if (p.n === undefined || p.n < 4n) return "N must be at least 4";
     if (p.n >= 2n ** 128n) return "N must be below 2^128";
@@ -350,15 +388,15 @@ export function templatePostError(t: Template, state: TemplateLedger, p: Templat
 export async function postTemplate(t: Template, contract: TemplateContract, providers: TemplateProviders, address: ContractAddress, p: TemplatePost, refundTo: UserAddressValue) {
   const ps = await readTemplateState(providers, address);
   if (!ps?.posterSeed) throw new Error("This browser has no poster seed for this contract: rejoin it first.");
-  const salt = randomBytes32();
+  const salt = p.salt ?? randomBytes32();
   const id = Factor.pureCircuits.bountyIdFor(salt, ps.sk);
   const key = await posterKeyFor(ps.posterSeed, address, id);
   const posterPk = Factor.pureCircuits.posterPublicKey(key);
   const postedAt = p.postedAt ?? postTime();
-  const tx =
+  const tx = await (
     t === "factor"
-      ? await (contract as FoundContract<FactorContract>).callTx.postBounty(salt, p.reward, refundTo, posterPk, p.n!, p.deadline, p.title.trim(), p.details.trim(), postedAt)
-      : await (contract as FoundContract<SignedContract>).callTx.postBounty(
+      ? (contract as FoundContract<FactorContract>).callTx.postBounty(salt, p.reward, refundTo, posterPk, p.n!, p.deadline, p.title.trim(), p.details.trim(), postedAt)
+      : (contract as FoundContract<SignedContract>).callTx.postBounty(
           salt,
           p.reward,
           refundTo,
@@ -371,7 +409,8 @@ export async function postTemplate(t: Template, contract: TemplateContract, prov
           p.title.trim(),
           p.details.trim(),
           postedAt,
-        );
+        )
+  ).catch(alreadyPosted);
   return { id, tx };
 }
 
@@ -392,6 +431,8 @@ export async function submitTemplate(
   /** The solver's wallet, which the reward is paid to. */
   to: UserAddressValue,
   onWait?: (usableAt: bigint) => void,
+  /** Called before each resend. */
+  onAgain?: () => void,
 ) {
   const base = await readTemplateState(providers, address);
   if (!base) throw new Error("No private state for this contract: rejoin it first.");
@@ -404,12 +445,16 @@ export async function submitTemplate(
     const factor = contract as FoundContract<FactorContract>;
     const read = await providers.publicDataProvider.queryContractState(address);
     if (read === null) throw new Error("The indexer has no state for this contract.");
+    const state = Factor.ledger(contractStateData(read));
+    const old = commitDelayError(state);
+    if (old) throw new Error(old);
     const usableAt = await commitTo(
-      Factor.ledger(contractStateData(read)),
+      state,
       Factor.pureCircuits.commitmentFor(v.id, base.sk, answer),
       v.deadline,
       (digest, at) => factor.callTx.commit(digest, at),
       onWait,
+      onAgain,
     );
     submit = () => factor.callTx.submit(v.id, to, usableAt) as never;
   }
@@ -417,12 +462,18 @@ export async function submitTemplate(
   if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
   await write({ ...now, answer, signature });
   try {
-    return await retryRefused(submit, undefined, async () => {
-      const latest = await providers.publicDataProvider.queryContractState(address);
-      if (latest === null) return false;
-      // Both contracts keep a bounty's status the same way, but not the rest of it.
-      const { bounties } = (v.template === "factor" ? Factor : Signed).ledger(contractStateData(latest));
-      return bounties.lookup(v.id).status !== Status.OPEN;
+    return await retryRefused(submit, {
+      tries: SUBMIT_TRIES,
+      onAgain,
+      landed: () => landedLate(contract, "submit", v.id),
+      closed: async () => {
+        if (clockSeconds() >= v.deadline) return PAST_DEADLINE;
+        const latest = await providers.publicDataProvider.queryContractState(address);
+        if (latest === null) return null;
+        // Both contracts keep a bounty's status the same way, but not the rest of it.
+        const { bounties } = (v.template === "factor" ? Factor : Signed).ledger(contractStateData(latest));
+        return bounties.lookup(v.id).status !== Status.OPEN ? SETTLED : null;
+      },
     });
   } finally {
     await write({ ...now, answer: NO_ANSWER, signature: NO_SIGNATURE });

@@ -23,12 +23,13 @@ import {
   type ContractAddress,
 } from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
-import { map, type Observable } from "rxjs";
+import { defer, map, switchMap, type Observable } from "rxjs";
 import { Contract as PrivateBounties, Status, type Delivery } from "../../../contract/managed/bounty_preimage/contract/index.js";
 import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
-import { retryRefused } from "../../../contract/retry.js";
-import { NO_ANSWER, witnesses } from "../../../contract/witnesses.js";
+import { boundedWait, retryRefused, SETTLED } from "../../../contract/retry.js";
+import { landedLate, withRoom } from "../../../contract/room.js";
+import { NO_ANSWER, NO_SIGNATURE, witnesses } from "../../../contract/witnesses.js";
 import {
   CompiledPrivateBountiesContract,
   createInitialPrivateState,
@@ -79,9 +80,10 @@ export const MIN_REWARD = 10n * STAR_PER_NIGHT;
 export const MIN_WINDOW = 30n * 60n;
 /**
  * How long an answer must have been committed to before it can be submitted.
- * A poster can read the answer in the pending submission, and can stop that
- * submission from landing (fourth audit, H1). So this has to leave time to
- * notice, and to prove, approve and land it again, before their copy is usable.
+ * A poster can read the answer in the pending submission, and may try to stop
+ * that submission from landing. It leaves room in its cost limit against that
+ * (contract/room.ts), and this delay is the second line: time to notice, and to
+ * prove, approve and land it again, before their copy is usable.
  */
 export const COMMIT_DELAY = 600n;
 
@@ -91,28 +93,52 @@ const TEMPLATE: Template<Ledger> = {
   args: (s) => [s.minReward, s.minWindow, s.commitDelay],
 };
 
-/** Refuses a board whose commit delay is too short to protect a solver. */
-export function assertCommitDelay(state: { commitDelay: bigint }): void {
-  if (state.commitDelay < COMMIT_DELAY) {
-    throw new Error("This board's commit delay is too short: its posters could take your answer without paying.");
+/**
+ * Why a board's commit delay is too short to protect a solver, or null. Such a
+ * board can still be opened, for a refund or to read an answer, but nothing
+ * new is posted or solved on it.
+ */
+export function commitDelayError(state: { commitDelay: bigint }): string | null {
+  return state.commitDelay < COMMIT_DELAY ? "This board's commit delay is too short to protect solvers, so it only takes refunds now" : null;
+}
+
+/** The calls someone could gain from stopping, or can stop by accident. */
+export const ROOMY = ["commit", "submit"] as const;
+
+/**
+ * Clears an answer left in private state by a page that was closed in the
+ * middle of a submission. Only `submit` reads it, which writes its own first.
+ */
+export async function clearLeftovers(
+  store: { get(id: typeof PRIVATE_STATE_ID): Promise<PrivateBountiesPrivateState | null>; set(id: typeof PRIVATE_STATE_ID, s: PrivateBountiesPrivateState): Promise<void> },
+  stored: PrivateBountiesPrivateState,
+): Promise<void> {
+  if (stored.answer?.some((x) => x !== 0n) || (stored.signature && stored.signature.response !== 0n)) {
+    await store.set(PRIVATE_STATE_ID, { ...stored, answer: NO_ANSWER, signature: NO_SIGNATURE });
   }
 }
 
 /** Deploy a bounty contract. Its rewards are held and paid in NIGHT. */
 export async function deployPrivateBounties(
-  providers: PrivateBountiesProviders,
+  given: PrivateBountiesProviders,
 ): Promise<{ contract: PrivateBountiesContract; address: ContractAddress }> {
+  const providers = { ...given, publicDataProvider: boundedWait(given.publicDataProvider) };
   const deployed: PrivateBountiesContract = await deployImmutable(providers, {
     compiledContract: CompiledPrivateBountiesContract,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
     args: [MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
   });
-  return {
-    contract: deployed,
-    address: deployed.deployTxData.public.contractAddress,
-  };
+  const address = deployed.deployTxData.public.contractAddress;
+  return { contract: roomy(deployed, providers, address), address };
 }
+
+const roomy = (found: PrivateBountiesContract, providers: PrivateBountiesProviders, contractAddress: ContractAddress) =>
+  withRoom(found, providers, { compiledContract: CompiledPrivateBountiesContract, contractAddress, privateStateId: PRIVATE_STATE_ID }, ROOMY);
+
+/** Throws unless the contract is one this app deploys. Needs only an indexer, so it also runs for a board being browsed. */
+export const checkBoard = (providers: Pick<PrivateBountiesProviders, "publicDataProvider">, address: ContractAddress) =>
+  assertSafeBoard(providers, CompiledPrivateBountiesContract, address, TEMPLATE);
 
 /**
  * Attach to an existing deployment by address. findDeployedContract fetches
@@ -125,24 +151,29 @@ export async function deployPrivateBounties(
  * persistent store) and only create a new one otherwise.
  */
 export async function joinPrivateBounties(
-  providers: PrivateBountiesProviders,
+  given: PrivateBountiesProviders,
   address: ContractAddress,
 ): Promise<PrivateBountiesContract> {
-  assertCommitDelay(await assertSafeBoard(providers, CompiledPrivateBountiesContract, address, TEMPLATE));
-  const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
+  const providers = { ...given, publicDataProvider: boundedWait(given.publicDataProvider) };
+  await checkBoard(providers, address);
+  const store = providers.privateStateProvider.forContract(address);
+  const stored = await store.get(PRIVATE_STATE_ID);
   if (stored !== null) {
-    return findDeployedContract(providers, {
+    await clearLeftovers(store, stored);
+    const found = await findDeployedContract(providers, {
       compiledContract: CompiledPrivateBountiesContract,
       contractAddress: address,
       privateStateId: PRIVATE_STATE_ID,
     });
+    return roomy(found, providers, address);
   }
-  return findDeployedContract(providers, {
+  const found = await findDeployedContract(providers, {
     compiledContract: CompiledPrivateBountiesContract,
     contractAddress: address,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
   });
+  return roomy(found, providers, address);
 }
 
 /** This browser's private state for the contract at `address`, if any. */
@@ -252,6 +283,20 @@ export interface NewBounty {
   deadline: bigint;
   /** Defaults to `postTime()`. */
   postedAt?: bigint;
+  /**
+   * 32 random bytes that decide the bounty's ID. Keep the same ones for every
+   * try at one post: the contract takes an ID once, so only one of them can
+   * lock a reward. Fresh ones by default.
+   */
+  salt?: Uint8Array;
+}
+
+/** Explains the contract refusing an ID that an earlier try at the same post took. */
+export function alreadyPosted(err: unknown): never {
+  if (err instanceof Error && /already exists/.test(err.message)) {
+    throw new Error("An earlier try at this post landed after all, so it's on the board and its reward is locked once. To post another, reload the page.", { cause: err });
+  }
+  throw err;
 }
 
 /**
@@ -271,7 +316,7 @@ export async function postNewBounty(
   const answer = encodeAnswer(input.answer);
   // The ID comes from a fresh salt and the poster's secret, so a pending post
   // can't be front-run with its own ID (second audit, L3).
-  const salt = randomBytes32();
+  const salt = input.salt ?? randomBytes32();
   const id = pureCircuits.bountyIdFor(salt, ps.sk);
   const key = await posterKeyFor(ps.posterSeed, address, id);
   const tx = await postBounty(
@@ -285,14 +330,20 @@ export async function postNewBounty(
     input.title.trim(),
     input.details.trim(),
     input.postedAt ?? postTime(),
-  );
+  ).catch(alreadyPosted);
   return { id, tx };
 }
 
 /** How long a commitment gets to be proved, approved and landed before its delay starts to count. */
 export const COMMIT_LANDING = 300n;
-/** The least time to leave for a submission, which took up to 2.5 minutes to land (Q6). */
-const SUBMIT_LANDING = 300n;
+/**
+ * The least time to leave for a submission. One took up to 2.5 minutes to land
+ * (Q6), and this fits a few resends: with less, a single stopped try could run
+ * out the deadline (fifth audit, H1).
+ */
+export const SUBMIT_LANDING = 600n;
+/** How often to send a submission in all. Once it has been seen, stopping early only helps whoever is blocking it. */
+export const SUBMIT_TRIES = 6;
 /** Block time can run behind this browser's clock by about this much. */
 const CLOCK_LAG = 20n;
 
@@ -304,7 +355,9 @@ export function assertTimeToSubmit(deadline: bigint, at: bigint = clockSeconds()
   if (at + SUBMIT_LANDING > deadline) throw new Error("There isn't enough time left before the deadline to submit safely.");
 }
 
-const clockSeconds = () => BigInt(Math.floor(Date.now() / 1000));
+export const PAST_DEADLINE = "The deadline passed before your answer could land.";
+
+export const clockSeconds = () => BigInt(Math.floor(Date.now() / 1000));
 
 /**
  * The solver's first step: commit to an answer, then wait until it can be
@@ -320,6 +373,7 @@ export async function commitTo(
   deadline: bigint,
   commit: (digest: bigint, usableAt: bigint) => Promise<unknown>,
   onWait?: (usableAt: bigint) => void,
+  onAgain?: () => void,
 ): Promise<bigint> {
   let usableAt = clockSeconds() + state.commitDelay + COMMIT_LANDING;
   let made = false;
@@ -337,7 +391,7 @@ export async function commitTo(
       checkTime(at);
       await commit(digest, at);
       return at;
-    });
+    }, { onAgain });
   }
   const ready = usableAt + CLOCK_LAG;
   const wait = ready - clockSeconds();
@@ -364,6 +418,8 @@ export async function submitAnswer(
   answerText: string,
   to: UserAddressValue,
   onWait?: (usableAt: bigint) => void,
+  /** Called before each resend. */
+  onAgain?: () => void,
 ) {
   const answer = encodeAnswer(answerText);
   const base = await readPrivateState(providers, address);
@@ -371,12 +427,16 @@ export async function submitAnswer(
   const read = await providers.publicDataProvider.queryContractState(address);
   if (read === null) throw new Error("The indexer has no state for this contract.");
   const state = ledger(contractStateData(read));
+  const old = commitDelayError(state);
+  if (old) throw new Error(old);
+  const { deadline } = state.bounties.lookup(id);
   const usableAt = await commitTo(
     state,
     pureCircuits.commitmentFor(id, base.sk, answer),
-    state.bounties.lookup(id).deadline,
+    deadline,
     (digest, at) => contract.callTx.commit(digest, at),
     onWait,
+    onAgain,
   );
   // Read again: a backup may have been restored during the wait, and writing the
   // old copy back would lose its keys.
@@ -384,14 +444,16 @@ export async function submitAnswer(
   if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
   await writePrivateState(providers, address, { ...now, answer });
   try {
-    return await retryRefused(
-      () => submit(contract, id, to, usableAt),
-      undefined,
-      async () => {
+    return await retryRefused(() => submit(contract, id, to, usableAt), {
+      tries: SUBMIT_TRIES,
+      onAgain,
+      landed: () => landedLate(contract, "submit", id),
+      closed: async () => {
+        if (clockSeconds() >= deadline) return PAST_DEADLINE;
         const latest = await providers.publicDataProvider.queryContractState(address);
-        return latest !== null && ledger(contractStateData(latest)).bounties.lookup(id).status !== Status.OPEN;
+        return latest !== null && ledger(contractStateData(latest)).bounties.lookup(id).status !== Status.OPEN ? SETTLED : null;
       },
-    );
+    });
   } finally {
     await writePrivateState(providers, address, { ...now, answer: NO_ANSWER });
   }
@@ -420,13 +482,16 @@ export async function readAnswer(
  * over its websocket, and the compiler-generated `ledger()` decodes it.
  */
 export function ledger$(
-  providers: PrivateBountiesProviders,
+  providers: Pick<PrivateBountiesProviders, "publicDataProvider">,
   address: ContractAddress,
 ): Observable<Ledger> {
   return providers.publicDataProvider
     .contractStateObservable(address, { type: "latest" })
     .pipe(map(({ value }) => ledger(contractStateData(value))));
 }
+
+/** `stream`, once `check` has passed. For a board that's only browsed, which no join has checked. */
+export const checkedFirst = <T>(check: () => Promise<unknown>, stream: () => Observable<T>): Observable<T> => defer(check).pipe(switchMap(stream));
 
 // --- pure helpers (tested against the circuits) ---------------------------------
 

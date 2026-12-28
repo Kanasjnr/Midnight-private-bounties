@@ -9,14 +9,15 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MidnightProvider, ProofProvider, PublicDataProvider, WalletProvider } from "@midnightntwrk/midnight-js-types";
 import { errorMessage } from "@/lib/errors";
-import { NOT_SEEN } from "../../contract/retry.js";
+import { boundedWait, NoLongerOpen } from "../../contract/retry.js";
 
 export const PHASES = ["preparing", "proving", "wallet", "sending", "confirming"] as const;
 /**
  * "waiting" comes between the two transactions of a solve, while the commitment ages.
  * "settling" is a wait for the wallet to finish with the transaction before this one.
+ * "resending" is the start of another try, after one didn't land.
  */
-export type TxPhase = (typeof PHASES)[number] | "waiting" | "settling";
+export type TxPhase = (typeof PHASES)[number] | "waiting" | "settling" | "resending";
 
 export interface TxEntry {
   id: number;
@@ -49,8 +50,8 @@ export function TxProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<TxEntry[]>([]);
   const current = useRef<number | null>(null);
   const nextId = useRef(1);
-  /** True once the running call has gone out to the network. */
-  const sent = useRef(false);
+  /** The entries whose transaction has gone out to the network. */
+  const sent = useRef(new Set<number>());
 
   const patch = useCallback((id: number, change: Partial<TxEntry>) => {
     setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, ...change } : e)));
@@ -58,7 +59,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
 
   const report = useCallback(
     (phase: TxPhase) => {
-      if (phase === "sending") sent.current = true;
+      if (phase === "sending" && current.current !== null) sent.current.add(current.current);
       if (current.current !== null) patch(current.current, { phase });
     },
     [patch],
@@ -69,7 +70,6 @@ export function TxProvider({ children }: { children: ReactNode }) {
       const id = nextId.current++;
       current.current = id;
       providerFailure = null;
-      sent.current = false;
       // Newest first, and keep the tray short.
       setEntries((prev) => [
         { id, label, subject, phase: "preparing", state: "running", startedAt: Date.now() },
@@ -81,7 +81,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
         return result;
       } catch (raw: unknown) {
         const err = withReason(raw);
-        patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.once && sent.current ? undefined : opts?.retry });
+        patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.once && sent.current.has(id) ? undefined : opts?.retry });
         throw err;
       } finally {
         if (current.current === id) current.current = null;
@@ -128,21 +128,6 @@ const SETTLE_EVERY_MS = 4_000;
 const SETTLE_FOR_MS = 180_000;
 const stillPending = (err: unknown) => /already pending/i.test(errorMessage(err, ""));
 
-/** How long a sent transaction gets to show up. Midnight.js would wait forever for one the network dropped. */
-const LAND_MS = 180_000;
-
-/** The same provider, giving up on a transaction that never shows up. */
-function boundedWait(p: PublicDataProvider): PublicDataProvider {
-  // The provider is a class instance, so inherit from it: a spread would lose its methods.
-  const bounded = Object.create(p) as PublicDataProvider;
-  bounded.watchForTxData = (txId, options) =>
-    p.watchForTxData(txId, { maxWaitMs: LAND_MS, ...options }).catch((err: unknown) => {
-      if (/watchForTxData found nothing/.test(errorMessage(err, ""))) throw new Error(NOT_SEEN, { cause: err });
-      throw err;
-    });
-  return bounded;
-}
-
 async function onceSettled<T>(ask: () => Promise<T>, onWait: () => void): Promise<T> {
   const until = Date.now() + SETTLE_FOR_MS;
   for (;;) {
@@ -158,7 +143,7 @@ async function onceSettled<T>(ask: () => Promise<T>, onWait: () => void): Promis
 
 /** `err`, or a clearer one when a provider said why it failed. */
 export function withReason(err: unknown): unknown {
-  if (!providerFailure) return err;
+  if (!providerFailure || err instanceof NoLongerOpen) return err;
   const { what, error } = providerFailure;
   return new Error(`${what}: ${errorMessage(error, "no reason given")}`, { cause: err });
 }

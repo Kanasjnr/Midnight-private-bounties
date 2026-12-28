@@ -48,7 +48,9 @@ verification checklist.
 - **Commit, then submit.** `submitAnswer` commits to the answer, waits until the
   commitment is usable (about 15 minutes), then submits. Otherwise the poster
   could read the answer in the pending transaction and claim the reward first. A
-  retry reuses the commitment. See `docs/security-audit-3.md`.
+  retry reuses the commitment. See `docs/security-audit-3.md`. Both calls leave
+  room in their cost limit (`contract/room.ts`), so new entries on the board
+  can't stop them; see `docs/security-audit-5.md`.
 - **Pre-checks.** Every solve, refund and decrypt check on the board comes
   from `actionError`, which `src/__tests__/private-bounties-circuits.test.ts`
   checks against the real compiled circuit, in memory, over the whole flow.

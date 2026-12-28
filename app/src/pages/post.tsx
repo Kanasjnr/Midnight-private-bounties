@@ -7,6 +7,7 @@ import { useWallet } from "@/hooks/use-wallet";
 import { pureCircuits } from "@/midnight/contract";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import {
+  commitDelayError,
   DETAILS_MAX,
   encodeAnswer,
   listingError,
@@ -14,6 +15,7 @@ import {
   postError,
   postNewBounty,
   postTime,
+  randomBytes32,
   TITLE_MAX,
 } from "@/midnight/private-bounties-api";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
@@ -103,7 +105,7 @@ function TemplateChoice() {
           This board has no {t === "factor" ? "factor" : "signed-record"} contract yet. <a href={href({ name: "settings" })} className="text-link">Add one in board settings</a>.
         </p>
       ) : !slot.state ? (
-        <Loading what="Reading the contract from the indexer" error={slot.joinError} />
+        <Loading what="Reading the contract from the indexer" error={slot.joinError ?? slot.stateError?.message ?? null} />
       ) : (
         <TemplatePostForm key={t} t={t} />
       )}
@@ -122,6 +124,8 @@ function PostForm() {
   const [reward, setReward] = useState("100");
   const [preset, setPreset] = useState<string>("24 hours");
   const [customHours, setCustomHours] = useState("48");
+  // The same for every try at this post, so a late one can't lock a second reward.
+  const [salt] = useState(randomBytes32);
   if (!state) return null;
   const { contract, providers, address, busy } = deployment;
 
@@ -142,7 +146,7 @@ function PostForm() {
   }
   const strength = answerStrength(answer);
   const textError = listingError(title, details);
-  const termsError = parsedReward === null ? "Enter a whole number" : postError(state, parsedReward, deadline, postedAt);
+  const termsError = parsedReward === null ? "Enter a whole number" : commitDelayError(state) ?? postError(state, parsedReward, deadline, postedAt);
   const ready = !textError && answer.trim() !== "" && !answerError && !answerTaken && !termsError && !short && window_ > 0n;
   const blocker = textError ?? (answer.trim() === "" ? "Enter the answer" : (answerError ?? (answerTaken ? "Another bounty on this board has the same answer" : termsError ? termsText(termsError, state.minReward, state.minWindow) : short ? NOT_ENOUGH : null)));
 
@@ -151,7 +155,7 @@ function PostForm() {
     const out = await run(
       "Posting bounty",
       cleanTitle(title),
-      async () => postNewBounty(contract, providers, address, { title, details, answer, reward: parsedReward, deadline, postedAt, refundTo: await payTo() }),
+      async () => postNewBounty(contract, providers, address, { title, details, answer, reward: parsedReward, deadline, postedAt, salt, refundTo: await payTo() }),
       { once: true, href: (r) => href({ name: "bounty", address, id: toHex(r.id) }) },
     );
     if (out) {

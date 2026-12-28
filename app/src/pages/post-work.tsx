@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { useMidnightProviders } from "@/providers/midnight-providers";
-import { DETAILS_MAX, parseAmount, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
+import { DETAILS_MAX, parseAmount, postTime, randomBytes32, TITLE_MAX } from "@/midnight/private-bounties-api";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { dateTime, night, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
@@ -55,7 +55,7 @@ export function PostWorkPage() {
       </div>
     );
   }
-  if (!work.state) return <Loading what="Reading reviewed work from the indexer" error={work.joinError} />;
+  if (!work.state) return <Loading what="Reading reviewed work from the indexer" error={work.joinError ?? work.stateError?.message ?? null} />;
   return <PostWorkForm />;
 }
 
@@ -68,6 +68,8 @@ function PostWorkForm() {
   const { work, now, payTo, run, deployment } = useSession();
   const state = work.state!;
   const [step, setStep] = useState<"edit" | "review">("edit");
+  // The same for every try at this post, so a late one can't lock a second reward.
+  const [salt] = useState(randomBytes32);
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
   const [reward, setReward] = useState("300");
@@ -91,6 +93,7 @@ function PostWorkForm() {
     deadline: now + (days(deadline) ?? 0n),
     arbiter: arbiterHex && arbiterOk ? Uint8Array.from(arbiterHex.match(/../g)!, (h) => parseInt(h, 16)) : null,
     appealWindow: days(appeal) ?? 0n,
+    salt,
     postedAt: postTime(Number(now) * 1000),
   };
   const error =

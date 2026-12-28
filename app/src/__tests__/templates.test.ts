@@ -158,12 +158,19 @@ describe("signed record, against the compiled contract", { timeout: 120_000 }, (
     expect(await readTemplateAnswer(board.ledger, ADDRESS, solved, poster.posterSeed!)).toEqual(cases[0]!.record);
   });
 
-  it("names record types and keys in text, and refuses a damaged file", () => {
+  it("names record types and keys in text, and refuses a damaged file", async () => {
     expect(schemaName(schemaTag("Bank statement v1"))).toEqual("Bank statement v1");
     expect(() => schemaTag("x".repeat(32))).toThrow();
     const k = newIssuerKey();
     expect(pointFromText(pointText(k.pk))).toEqual(k.pk);
     expect(() => recordFromFile("{}")).toThrow("That isn't a signed-record file");
+    // A point off the curve would crash the circuit with an unreadable error.
+    const r = await issueRecord(newIssuerKey().sk, "Bank statement v1", [1n, 2n, 3n]);
+    for (const change of [(f: any) => (f.signature.announcement.x = "0", f.signature.announcement.y = "0"), (f: any) => (f.issuer.x = "1")]) {
+      const file = JSON.parse(recordToFile(r));
+      change(file);
+      expect(() => recordFromFile(JSON.stringify(file))).toThrow("damaged");
+    }
     expect(() => recordFromFile("not json")).toThrow("That isn't a signed-record file");
   });
 });

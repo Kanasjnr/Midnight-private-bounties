@@ -119,6 +119,9 @@ holds the reward field, the refund and the payment notes.
   about 15 minutes, submit, sending it again if it doesn't land (`commitTo` in `../ui/src/midnight/private-bounties-api.ts`).
   Otherwise the poster could read the answer on its way in and claim the reward.
   See `docs/security-audit-3.md`.
+- **Commits, submissions and claims leave room in their cost limit**
+  (`../contract/room.ts`), so nobody can stop them by adding entries to the
+  board. It makes their fee higher. See `docs/security-audit-5.md`.
 - **Boards are checked before joining** (`assertSafeBoard` in
   `../contract/deploy.ts`): the exact circuits, no upgrade key, and the starting
   state the constructor makes.

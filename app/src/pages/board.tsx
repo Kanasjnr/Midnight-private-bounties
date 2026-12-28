@@ -19,11 +19,12 @@ import { boardCode, inviteLink, parseBoardCode } from "~/lib/board-code";
 
 export function BoardPage() {
   const { status } = useWallet();
-  const { deployment, state, boardAddress, browsing, network } = useSession();
+  const { deployment, state, stateError, boardAddress, browsing, network } = useSession();
 
   // With no wallet, a board can still be read where the network has a public indexer.
   if (!boardAddress || (browsing && status !== "connected" && !canBrowse(network))) return <Welcome />;
-  if (!state) return <Loading what={deployment.error ? null : "Reading the board from the indexer"} error={deployment.error} />;
+  const error = deployment.error ?? stateError?.message ?? null;
+  if (!state) return <Loading what={error ? null : "Reading the board from the indexer"} error={error} />;
   return <Board key={boardAddress} address={boardAddress} />;
 }
 

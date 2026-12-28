@@ -173,7 +173,7 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
   const submit = async () => {
     if (!slot.contract || !slot.providers || !slot.address || !answer) return;
     const a = answer;
-    const ok = await run("Submitting answer", title, () => payout(v.idHex, (to) => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, to, () => tx.report("waiting"))), {
+    const ok = await run("Submitting answer", title, () => payout(v.idHex, (to) => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, to, () => tx.report("waiting"), () => tx.report("resending"))), {
       href: () => href({ name: "bounty", address: slot.address!, id: v.idHex }),
     });
     if (ok) solvedHere.add(v.idHex);

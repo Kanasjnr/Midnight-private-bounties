@@ -38,7 +38,7 @@ export function BountyPage({ route }: { route: Extract<Route, { name: "bounty" }
   // A factor or signed-record bounty: same route, the template's own contract.
   const slot = Object.values(templates).find((t) => t.address === route.address);
   if (slot) {
-    if (!slot.state) return <Loading what="Reading the board from the indexer" error={slot.joinError} />;
+    if (!slot.state) return <Loading what="Reading the board from the indexer" error={slot.joinError ?? slot.stateError?.message ?? null} />;
     const v = slot.views.find((x) => x.idHex === route.id);
     if (!v) return <Elsewhere text="There's no bounty with this ID on this board." action="Back to the board" href={href({ name: "board" })} />;
     return <TemplateBounty slot={slot} v={v} />;
@@ -165,7 +165,7 @@ function SolverView({ b }: { b: BountyView }) {
 
   const submit = async () => {
     if (!contract || !providers) return;
-    const ok = await run("Submitting answer", title, () => payout(b.idHex, (to) => submitAnswer(contract, providers, address, b.id, answer, to, () => tx.report("waiting"))), {
+    const ok = await run("Submitting answer", title, () => payout(b.idHex, (to) => submitAnswer(contract, providers, address, b.id, answer, to, () => tx.report("waiting"), () => tx.report("resending"))), {
       href: () => href({ name: "bounty", address, id: b.idHex }),
     });
     if (ok) {
@@ -257,7 +257,7 @@ function SolverView({ b }: { b: BountyView }) {
           )}
           <p className="m-0 text-sm text-faint">
             Two approvals in your wallet, about {span(state.commitDelay + COMMIT_LANDING)} apart, so nobody can copy your answer. If it's right,
-            the {night(b.reward)} NIGHT goes to your wallet with the second one. Keep this tab open. You only need DUST for the fees.
+            the {night(b.reward)} NIGHT goes to your wallet with the second one. Keep this tab open. You need a few DUST for the fees, and no NIGHT.
           </p>
         </section>
         </WalletGate>

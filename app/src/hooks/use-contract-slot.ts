@@ -4,6 +4,7 @@ import { errorMessage } from "@/lib/errors";
 import type { PublicDataProvider } from "@midnightntwrk/midnight-js-types";
 import type { PrivateBountiesPrivateState } from "@/midnight/contract";
 import type { ContractProviders } from "@/midnight/providers";
+import { checkedFirst } from "@/midnight/private-bounties-api";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { useLocalValue } from "~/hooks/use-local-value";
 import { constantStore, observableStore, promiseStore, settledStore, useStore, type Settled, type Streamed } from "~/lib/store";
@@ -20,6 +21,8 @@ export interface SlotConfig<C, L, V> {
   /** Where its keys and zkir are served (`managed/<contract>`). */
   zk: string;
   join: (providers: AnyProviders, address: string) => Promise<C>;
+  /** Throws unless it is one this app deploys. Joining does this itself; browsing doesn't join. */
+  check: (providers: AnyProviders, address: string) => Promise<unknown>;
   stream: (providers: AnyProviders, address: string) => Observable<L>;
   readState: (providers: AnyProviders, address: string) => Promise<PS | null>;
   views: (state: L, address: string, ps: PS | null) => V[];
@@ -83,7 +86,11 @@ export function useContractSlot<C, L, V>(
             ),
           )
         : browse && address && !providers
-          ? observableStore(cfg.stream({ publicDataProvider: browse } as AnyProviders, address).pipe(map((state) => ({ state, ps: null }))))
+          ? observableStore(
+              checkedFirst(() => cfg.check({ publicDataProvider: browse } as AnyProviders, address), () => cfg.stream({ publicDataProvider: browse } as AnyProviders, address)).pipe(
+                map((state) => ({ state, ps: null })),
+              ),
+            )
           : (NO_STREAM as typeof NO_STREAM),
     [providers, address, contract, cfg, browse],
   );

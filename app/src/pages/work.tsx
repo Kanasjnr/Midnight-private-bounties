@@ -37,6 +37,7 @@ import {
 import { href, type Route } from "~/router";
 import { Address, Paid, Refund, usePayout } from "~/components/money";
 import { useSession } from "~/session";
+import { useTx } from "~/tx";
 import { Countdown } from "~/components/countdown";
 import { Loading } from "~/pages/board";
 import { Amount, Button, Chip, CopyButton, Facts, Field, Input, LinkButton, Panel, Prose, StatusText, Textarea, Visibility } from "~/components/ui";
@@ -61,7 +62,7 @@ export function WorkPage({ route }: { route: Extract<Route, { name: "work" }> })
       </div>
     );
   }
-  if (!work.state) return <Loading what="Reading reviewed work from the indexer" error={work.joinError} />;
+  if (!work.state) return <Loading what="Reading reviewed work from the indexer" error={work.joinError ?? work.stateError?.message ?? null} />;
   const v = work.views.find((w) => w.idHex === route.id);
   if (!v) return <Note text="There's no work with this ID on this contract." action="Back to the board" to={href({ name: "board" })} />;
   return <WorkDetail v={v} />;
@@ -404,6 +405,7 @@ function ContributorActions({ v }: { v: WorkView }) {
 function ContributorSteps({ v }: { v: WorkView }) {
   const { work, now, nightAddress } = useSession();
   const payout = usePayout();
+  const tx = useTx();
   const [link, setLink] = useState("");
   const bytes = new TextEncoder().encode(link.trim()).length;
 
@@ -423,7 +425,7 @@ function ContributorSteps({ v }: { v: WorkView }) {
           <Input id="link" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://github.com/…/pull/42" />
         </Field>
         <div>
-          <Act v={v} a="submit" label="Submit" call={() => submitWork(work.contract!, work.providers!, work.address!, v, link, now)} />
+          <Act v={v} a="submit" label="Submit" call={() => submitWork(work.contract!, work.providers!, work.address!, v, link, () => tx.report("resending"))} />
         </div>
         {bytes > 124 && <p className="m-0 text-sm text-warn">That's too long: a link has to fit in 124 bytes.</p>}
       </Section>
@@ -448,7 +450,7 @@ function ContributorSteps({ v }: { v: WorkView }) {
           )}
         </p>
         <div>
-          <Act v={v} a="collect" label={`Claim ${night(v.reward)} NIGHT`} call={() => payout(v.idHex, (to) => collect(work.contract!, v, to))} />
+          <Act v={v} a="collect" label={`Claim ${night(v.reward)} NIGHT`} call={() => payout(v.idHex, (to) => collect(work.contract!, v, to, () => tx.report("resending")))} />
         </div>
         {!late && <p className="m-0 text-sm text-muted">
           {ready ? (

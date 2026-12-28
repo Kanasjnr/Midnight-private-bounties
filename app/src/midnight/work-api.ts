@@ -29,12 +29,16 @@ import {
 } from "../../../contract/managed/bounty_reviewed_work/contract/index.js";
 import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
 import { retryRefused } from "../../../contract/retry.js";
+import { landedLate, withRoom } from "../../../contract/room.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, randomScalar, witnesses } from "../../../contract/witnesses.js";
 import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/contract";
 import type { UserAddressValue } from "@/lib/addresses";
 import { contractStateData, type ContractProviders } from "@/midnight/providers";
 import {
+  alreadyPosted,
+  clearLeftovers,
+  clockSeconds,
   decodeAnswer,
   encodeAnswer,
   listingError,
@@ -45,6 +49,7 @@ import {
   posterPseudonym,
   postTime,
   randomBytes32,
+  SUBMIT_TRIES,
 } from "@/midnight/private-bounties-api";
 
 export { Status as WorkStatus, pureCircuits as workCircuits, ledger as workLedger, type Ledger as WorkLedger, type Terms, type Work };
@@ -93,8 +98,16 @@ export async function deployWork(
     initialPrivateState: newPrivateState(),
     args: [MIN_REWARD, MIN_WINDOW, SLACK, COLLECT_WINDOW],
   });
-  return { contract: deployed as unknown as WorkContract, address: deployed.deployTxData.public.contractAddress };
+  const address: ContractAddress = deployed.deployTxData.public.contractAddress;
+  return { contract: roomy(deployed as unknown as WorkContract, providers, address), address };
 }
+
+const roomy = (found: WorkContract, providers: WorkProviders, contractAddress: ContractAddress) =>
+  withRoom(found, providers, { compiledContract: CompiledWorkContract, contractAddress, privateStateId: PRIVATE_STATE_ID }, ["submit", "collect"]);
+
+/** Throws unless the contract is one this app deploys, with fair windows. Needs only an indexer. */
+export const checkWork = async (providers: Pick<WorkProviders, "publicDataProvider">, address: ContractAddress): Promise<void> =>
+  assertFairWindows(await assertSafeBoard(providers, CompiledWorkContract, address, TEMPLATE));
 
 const TEMPLATE: Template<Ledger> = {
   contract: new Contract(witnesses),
@@ -104,15 +117,17 @@ const TEMPLATE: Template<Ledger> = {
 
 /** Join by address, reusing this browser's private state for it when there is one (as joinPrivateBounties does). */
 export async function joinWork(providers: WorkProviders, address: ContractAddress): Promise<WorkContract> {
-  assertFairWindows(await assertSafeBoard(providers, CompiledWorkContract, address, TEMPLATE));
-  const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
+  await checkWork(providers, address);
+  const store = providers.privateStateProvider.forContract(address);
+  const stored = await store.get(PRIVATE_STATE_ID);
+  if (stored !== null) await clearLeftovers(store, stored);
   const found = await findDeployedContract(providers, {
     compiledContract: CompiledWorkContract,
     contractAddress: address,
     privateStateId: PRIVATE_STATE_ID,
     ...(stored === null ? { initialPrivateState: newPrivateState() } : {}),
   });
-  return found as unknown as WorkContract;
+  return roomy(found as unknown as WorkContract, providers, address);
 }
 
 export async function readWorkState(providers: WorkProviders, address: ContractAddress): Promise<PrivateBountiesPrivateState | null> {
@@ -277,6 +292,8 @@ export interface NewWork {
   arbiter: Uint8Array | null;
   appealWindow: bigint;
   postedAt?: bigint;
+  /** As NewBounty's: the same for every try at one post. */
+  salt?: Uint8Array;
 }
 
 /** Why these terms can't be posted, or null. Mirrors postWork's asserts, after the listing check. */
@@ -301,7 +318,7 @@ export function termsError(state: Ledger, w: NewWork, now: bigint): string | nul
 export async function postWork(contract: WorkContract, providers: WorkProviders, address: ContractAddress, w: NewWork, refundTo: UserAddressValue) {
   const ps = await readWorkState(providers, address);
   if (!ps?.posterSeed) throw new Error("This browser has no poster seed for this contract: rejoin it first.");
-  const salt = randomBytes32();
+  const salt = w.salt ?? randomBytes32();
   const id = pureCircuits.bountyIdFor(salt, ps.sk);
   const key = await posterKeyFor(ps.posterSeed, address, id);
   const terms: Terms = {
@@ -322,7 +339,7 @@ export async function postWork(contract: WorkContract, providers: WorkProviders,
     w.title.trim(),
     w.details.trim(),
     w.postedAt ?? postTime(),
-  );
+  ).catch(alreadyPosted);
   return { id, tx };
 }
 
@@ -340,20 +357,42 @@ export const reject = (c: WorkContract, v: WorkView, now: bigint) =>
 export const overturn = (c: WorkContract, v: WorkView) => c.callTx.overturn(v.id);
 export const reopen = (c: WorkContract, v: WorkView) => c.callTx.reopen(v.id);
 /** Pays the reward to `to`, the contributor's wallet. Sent again if it doesn't land: the contract pays once. */
-export const collect = (c: WorkContract, v: WorkView, to: UserAddressValue) => retryRefused(() => c.callTx.collect(v.id, to));
+export const collect = (c: WorkContract, v: WorkView, to: UserAddressValue, onAgain?: () => void) =>
+  retryRefused(() => c.callTx.collect(v.id, to), { onAgain, landed: () => landedLate(c, "collect", v.id) });
 /** Anyone can send it; the NIGHT only goes back to the poster's wallet. */
 export const refundWork = (c: WorkContract, v: WorkView) => c.callTx.refund(v.id);
 
-/** Submit a link (up to 124 bytes), encrypted to the poster. The review window starts now. */
-export async function submitWork(contract: WorkContract, providers: WorkProviders, address: ContractAddress, v: WorkView, link: string, now: bigint) {
+const SETTLED_WORK = "This work is no longer waiting for a submission. If yours landed late, it's in review now.";
+/** Under this, a submission can't be expected to land in time: one took up to 2.5 minutes (Q6). */
+export const LAST_MINUTES = 180n;
+
+/**
+ * Submit a link (up to 124 bytes), encrypted to the poster. The review window
+ * starts now. Refused in the last minutes: it would land too late to count,
+ * and the poster could still read the link.
+ */
+export async function submitWork(contract: WorkContract, providers: WorkProviders, address: ContractAddress, v: WorkView, link: string, onAgain?: () => void) {
   const answer = encodeAnswer(link);
+  if (clockSeconds() + LAST_MINUTES > endsAt(v)) throw new Error("There isn't enough time left for it to land, and the poster could still read your link.");
   const base = await readWorkState(providers, address);
   if (!base) throw new Error("No private state for this contract: rejoin it first.");
   await providers.privateStateProvider.forContract(address).set(PRIVATE_STATE_ID, { ...base, answer });
   try {
     // Sent again if it doesn't land, with a review window counted from then.
-    const started = Date.now();
-    return await retryRefused(() => contract.callTx.submit(v.id, windowEnd(v.terms.reviewWindow, now + BigInt(Math.floor((Date.now() - started) / 1000)))));
+    return await retryRefused(() => contract.callTx.submit(v.id, windowEnd(v.terms.reviewWindow, clockSeconds())), {
+      tries: SUBMIT_TRIES,
+      onAgain,
+      landed: () => landedLate(contract, "submit", v.id),
+      closed: async () => {
+        const latest = await providers.publicDataProvider.queryContractState(address);
+        if (latest === null) return null;
+        const state = ledger(contractStateData(latest));
+        if (state.works.lookup(v.id).status !== Status.ASSIGNED) return SETTLED_WORK;
+        // A notice may have cut the window short since this page was drawn.
+        const until = state.notices.member(v.id) ? state.notices.lookup(v.id) : state.works.lookup(v.id).until;
+        return clockSeconds() >= until ? "The delivery window ended before your work could land." : null;
+      },
+    });
   } finally {
     await providers.privateStateProvider.forContract(address).set(PRIVATE_STATE_ID, { ...base, answer: NO_ANSWER });
   }

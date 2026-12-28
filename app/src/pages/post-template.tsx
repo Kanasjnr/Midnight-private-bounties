@@ -2,7 +2,7 @@
 // then a review of exactly what goes on chain, then one signed transaction.
 import { useState } from "react";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
-import { DETAILS_MAX, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
+import { DETAILS_MAX, postTime, randomBytes32, TITLE_MAX } from "@/midnight/private-bounties-api";
 import { night, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import {
@@ -30,6 +30,8 @@ export function TemplatePostForm({ t }: { t: Template }) {
   const { templates, now, payTo, run, deployment } = useSession();
   const slot = templates[t];
   const [step, setStep] = useState<"edit" | "review">("edit");
+  // The same for every try at this post, so a late one can't lock a second reward.
+  const [salt] = useState(randomBytes32);
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
   const [reward, setReward] = useState("100");
@@ -59,6 +61,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
     details,
     reward: parsedReward ?? 0n,
     deadline: now + preset,
+    salt,
     postedAt: postTime(Number(now) * 1000),
     n: /^\d+$/.test(n.trim()) ? BigInt(n.trim()) : undefined,
     rule:

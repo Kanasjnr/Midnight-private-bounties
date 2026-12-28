@@ -9,6 +9,8 @@ import type { WalletBalances } from "@/hooks/use-wallet-balances";
 import type { Ledger, PrivateBountiesPrivateState } from "@/midnight/contract";
 import {
   bountyViews,
+  checkBoard,
+  checkedFirst,
   deployPrivateBounties,
   joinPrivateBounties,
   ledger$,
@@ -21,6 +23,7 @@ import { useNow } from "~/hooks/use-now";
 import { constantStore, observableStore, pollStore, promiseStore, useStore, type Poll, type Streamed } from "~/lib/store";
 import { useContractSlot, type Slot, type SlotConfig } from "~/hooks/use-contract-slot";
 import {
+  checkWork,
   deployWork,
   joinWork,
   readWorkState,
@@ -33,6 +36,7 @@ import {
   type WorkView,
 } from "~/midnight/work-api";
 import {
+  checkTemplate,
   deployTemplate,
   joinTemplate,
   readTemplateState,
@@ -146,6 +150,7 @@ const WORK_SLOT: SlotConfig<WorkContract, WorkLedger, WorkView> = {
   storageKey: "private-bounties-app:work-address:",
   zk: WORK_ZK_ASSETS_PATH,
   join: (p, a) => joinWork(p as WorkProviders, a),
+  check: (p, a) => checkWork(p as WorkProviders, a),
   stream: (p, a) => work$(p as WorkProviders, a),
   readState: (p, a) => readWorkState(p as WorkProviders, a),
   views: workViews,
@@ -155,6 +160,7 @@ const templateSlot = (t: Template): SlotConfig<TemplateContract, TemplateLedger,
   storageKey: `private-bounties-app:${t}-address:`,
   zk: TEMPLATES[t].zk,
   join: (p, a) => joinTemplate(t, p as TemplateProviders, a),
+  check: (p, a) => checkTemplate(t, p as TemplateProviders, a),
   stream: (p, a) => template$(t, p as TemplateProviders, a),
   readState: (p, a) => readTemplateState(p as TemplateProviders, a),
   views: (state, a, ps) => templateViews(t, state, a, ps),
@@ -224,7 +230,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             ),
           )
         : browse && address
-          ? observableStore(ledger$({ publicDataProvider: browse } as Parameters<typeof ledger$>[0], address).pipe(map((state) => ({ state, ps: null }))))
+          ? observableStore(
+              checkedFirst(() => checkBoard({ publicDataProvider: browse }, address), () => ledger$({ publicDataProvider: browse }, address)).pipe(map((state) => ({ state, ps: null }))),
+            )
           : NOTHING,
     [providers, address, contract, browse],
   );

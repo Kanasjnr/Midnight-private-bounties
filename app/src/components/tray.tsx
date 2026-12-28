@@ -22,6 +22,8 @@ function phaseText(phase: TxPhase, wallet: boolean): string {
       return "sending to the network";
     case "confirming":
       return "waiting for a block";
+    case "resending":
+      return "it didn't land, so it's being sent again; approve it in your wallet when it asks";
     case "waiting":
       return "committed to your answer; submitting it in a few minutes";
   }
@@ -98,7 +100,7 @@ export function Tray() {
 }
 
 function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss: () => void }) {
-  const step = e.phase === "waiting" ? PHASES.length : PHASES.indexOf(e.phase === "settling" ? "wallet" : e.phase);
+  const step = e.phase === "waiting" ? PHASES.length : PHASES.indexOf(e.phase === "settling" ? "wallet" : e.phase === "resending" ? "preparing" : e.phase);
   return (
     <li className="flex flex-col gap-2 border-b border-line-soft px-4 py-3 last:border-b-0">
       <div className="flex items-start gap-3">
