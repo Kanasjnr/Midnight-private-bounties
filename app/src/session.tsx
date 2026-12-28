@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { combineLatest, defer, map } from "rxjs";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { MidnightBech32m, UnshieldedAddress } from "@midnightntwrk/wallet-sdk-address-format";
 import { userAddressFromBech32, type UserAddressValue } from "@/lib/addresses";
 import { NIGHT_COLOR } from "@/lib/tokens";
@@ -51,12 +52,16 @@ import {
 } from "~/midnight/verified-api";
 import { answerItem, templateItem, workItem, type BoardItem } from "~/lib/items";
 import { readOnlyIndexer } from "~/midnight/read-only";
-import type { BoardCode } from "~/lib/board-code";
+import { NAME_MAX, type BoardCode } from "~/lib/board-code";
 import { createBoard, nextStage, parseProgress, type CreateProgress, type CreateStage } from "~/lib/create-board";
 import { errorMessage } from "@/lib/errors";
 import { storage } from "@/lib/storage";
 import type { BoardAddresses } from "~/midnight/backup";
-import { instrument, useTx, withReason } from "~/tx";
+import { checkBeforeWallet, instrument, useTx, withReason } from "~/tx";
+import { SWITCHED } from "~/lib/friendly";
+import { draftFor, type Draft } from "~/lib/drafts";
+import { accountMarks, backupMarks } from "~/lib/account";
+import { cleanTitle } from "~/lib/sanitize";
 
 /** Where this browser remembers which wallet each reward it earned went to. */
 const PAID_TO_PREFIX = "private-bounties-app:paid-to:";
@@ -70,7 +75,7 @@ export interface Session {
   /** True when the board is only being read: no wallet, or not joined yet. */
   browsing: boolean;
   /** Show a board from its code: joins it when the wallet is ready, else just reads it. */
-  openBoard: (code: BoardCode) => void;
+  openBoard: (code: BoardCode, name?: string | null) => void;
   /** Starting a new board, part by part. */
   creation: Creation;
   /** The joined board's public ledger, live from the indexer. */
@@ -93,12 +98,26 @@ export interface Session {
   paidTo: (idHex: string) => string | null;
   /** Seconds, refreshed every 10 s. Live countdowns read their own faster clock (<Countdown>). */
   now: bigint;
+  /** This account, as hex, the same on every network. Null until the wallet has said. */
+  account: string | null;
+  /** The wallet moved to another account while the page was open for this one. */
+  switched: boolean;
+  /** What this account has typed but not sent, under `name`. */
+  draft: (name: string) => Draft;
+  /** What this account did here with reviewed work, as "<contract>:<id>". */
+  applied: ReturnType<typeof useLocalSet>;
+  worked: ReturnType<typeof useLocalSet>;
+  /** Answers this account has committed to, as "<id>:<time>" (~/components/half-done). */
+  committed: ReturnType<typeof useLocalSet>;
+  /** What the board is called here: a name its owner put in the invite, or your own. Unverified. */
+  boardName: string | null;
+  setBoardName: (name: string) => void;
   /** Per-browser marks for this board. */
   hidden: ReturnType<typeof useLocalSet>;
   read: ReturnType<typeof useLocalSet>;
   solvedHere: ReturnType<typeof useLocalSet>;
   /** One transaction at a time, shown in the tray. Resolves to null when it failed. */
-  run: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: false; once?: boolean }) => Promise<T | null>;
+  run: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: false; once?: boolean; landed?: () => Promise<T | null> }) => Promise<T | null>;
   /** The board's reviewed-work contract, if it has one. */
   work: WorkSession;
   /** The board's factor and signed-record contracts, if it has them. */
@@ -262,25 +281,53 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [connectedApi, status],
   );
   const nightAddress = useStore(addressStore);
+  const account = useMemo(() => (nightAddress && networkId ? toHex(userAddressFromBech32(nightAddress, networkId).bytes) : null), [nightAddress, networkId]);
+  // A wallet doesn't tell the page when its account changes, so ask now and then.
+  const addressNow = useStore(
+    useMemo(
+      () => (status === "connected" && connectedApi ? pollStore(() => connectedApi.getUnshieldedAddress().then((a) => a.unshieldedAddress), 3_000).store : NO_ADDRESS),
+      [connectedApi, status],
+    ),
+  );
+  const switched = nightAddress !== null && addressNow !== null && addressNow !== nightAddress;
   const payTo = async (): Promise<UserAddressValue> => {
     if (!connectedApi || !networkId) throw new Error("Connect your wallet first.");
     const { unshieldedAddress } = await connectedApi.getUnshieldedAddress();
     // The page has shown where the money goes. If the account changed since, stop.
-    if (nightAddress !== null && unshieldedAddress !== nightAddress) throw new Error("Your wallet switched accounts. Reload the page to use the new one.");
+    if (nightAddress !== null && unshieldedAddress !== nightAddress) throw new Error(SWITCHED);
     return userAddressFromBech32(unshieldedAddress, networkId);
   };
   const addressText = (bytes: Uint8Array) => MidnightBech32m.encode(network, new UnshieldedAddress(Buffer.from(bytes))).asString();
 
   const scope = `${network}:${address ?? "none"}`;
   const hidden = useLocalSet(`private-bounties-app:hidden:${scope}`);
-  const read = useLocalSet(`private-bounties-app:read:${scope}`);
-  const solvedHere = useLocalSet(`private-bounties-app:solved:${scope}`);
+  // By account: another one in this browser didn't do these things.
+  const mark = accountMarks(network, account);
+  const read = useLocalSet(mark(`read:${address ?? "none"}`));
+  const solvedMarks = useLocalSet(mark(`solved:${address ?? "none"}`));
+  // Before marks were kept by account, one list served the whole browser. The
+  // wallet each reward went to says whose it was.
+  const oldSolved = useLocalSet(`private-bounties-app:solved:${scope}`);
+  const solvedHere = useMemo(
+    () => ({ ...solvedMarks, set: new Set([...solvedMarks.set, ...[...oldSolved.set].filter((id) => nightAddress !== null && storage.get(PAID_TO_PREFIX + id) === nightAddress)]) as ReadonlySet<string> }),
+    [solvedMarks, oldSolved.set, nightAddress],
+  );
+  const applied = useLocalSet(mark("applied"));
+  const worked = useLocalSet(mark("worked"));
+  const committed = useLocalSet(`private-bounties-app:committed:${network}:${nightAddress ?? "none"}`);
+  const [boardNameRaw, writeBoardName] = useLocalValue(`private-bounties-app:board-name:${scope}`);
+  const boardName = cleanTitle(boardNameRaw ?? "").slice(0, NAME_MAX) || null;
+  const draft = (name: string) => draftFor(`${network}:${account ?? "none"}:${name}`, account ? (ps?.sk ?? null) : null);
 
   const run: Session["run"] = async (label, subject, fn, opts) => {
     const box: { value?: Awaited<ReturnType<typeof fn>> } = {};
     const retry = () => void run(label, subject, fn, opts);
+    checkBeforeWallet(async () => {
+      if (!connectedApi || nightAddress === null) return;
+      if ((await connectedApi.getUnshieldedAddress()).unshieldedAddress !== nightAddress) throw new Error(SWITCHED);
+    });
     const ok = await deployment.run(label, async () => {
-      box.value = await tx.track(label, subject, fn, { href: opts?.href, once: opts?.once, retry: opts?.retry === false ? undefined : retry });
+      box.value = await tx.track(label, subject, fn, { href: opts?.href, once: opts?.once, landed: opts?.landed, retry: opts?.retry === false ? undefined : retry });
     });
     // A call moves tokens, so read the balances again now.
     polls.balances.refresh();
@@ -316,13 +363,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const items = useMemo(
     () => [
-      ...(address ? views.map((b) => answerItem(b, address, now, { read: read.set, solvedHere: solvedHere.set })) : []),
-      ...(workSlot.address && workSlot.state ? workSlot.views.map((w) => workItem(w, workSlot.state!, workSlot.address!, now)) : []),
+      ...(address ? views.map((b) => answerItem(b, address, now, { read: read.set, solvedHere: solvedHere.set, committed: committed.set })) : []),
+      ...(workSlot.address && workSlot.state ? workSlot.views.map((w) => workItem(w, workSlot.state!, workSlot.address!, now, { applied: applied.set, worked: worked.set })) : []),
       ...[factorSlot, signedSlot].flatMap((slot) =>
-        slot.address ? slot.views.map((v) => templateItem(v, slot.address!, now, { read: read.set, solvedHere: solvedHere.set })) : [],
+        slot.address ? slot.views.map((v) => templateItem(v, slot.address!, now, { read: read.set, solvedHere: solvedHere.set, committed: committed.set })) : [],
       ),
     ],
-    [views, address, now, read.set, solvedHere.set, workSlot.views, workSlot.state, workSlot.address, factorSlot.views, factorSlot.address, signedSlot.views, signedSlot.address],
+    [views, address, now, read.set, solvedHere.set, committed.set, applied.set, worked.set, workSlot.views, workSlot.state, workSlot.address, factorSlot.views, factorSlot.address, signedSlot.views, signedSlot.address],
   );
 
   const joined: BoardAddresses | null =
@@ -334,8 +381,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           signed: signedSlot.contract ? signedSlot.address : null,
         }
       : null;
-  const backedUp = useLocalSet(`private-bounties-app:backed-up:${networkId ?? "unknown"}`);
-  const [backedUpAt, setBackedUpAt] = useLocalValue(`private-bounties-app:backed-up-at:${networkId ?? "unknown"}`);
+  // By account: a backup holds only the keys of the account that made it.
+  const backupKeys = backupMarks(networkId ?? "unknown", account);
+  const backedUp = useLocalSet(backupKeys.set);
+  const [backedUpAt, setBackedUpAt] = useLocalValue(backupKeys.at);
   const needsBackup = joined !== null && [joined.verified, joined.work, joined.factor, joined.signed].some((a) => a !== null && !backedUp.set.has(a));
   const backup: BackupStatus = {
     needed: needsBackup,
@@ -363,7 +412,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     opening.current = code;
     return deployment.join(code.verified);
   };
-  const openBoard: Session["openBoard"] = (code) => {
+  const openBoard: Session["openBoard"] = (code, name) => {
+    if (name) {
+      const called = cleanTitle(name).slice(0, NAME_MAX);
+      if (code.verified !== boardAddress) storage.set(`private-bounties-app:board-name:${network}:${code.verified}`, called);
+      // The board that's open: their own name for it wins over the link's.
+      else if (!boardName) writeBoardName(called);
+    }
     if (providers) return void join(code);
     setSavedBoard(code.verified);
     setExtras(code);
@@ -440,6 +495,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     addressText,
     paidTo: (idHex) => storage.get(PAID_TO_PREFIX + idHex),
     now,
+    account,
+    switched,
+    draft,
+    applied,
+    worked,
+    committed,
+    boardName,
+    setBoardName: (name) => writeBoardName(name.trim() ? name : null),
     hidden,
     read,
     solvedHere,

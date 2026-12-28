@@ -204,3 +204,44 @@ describe("TxProvider", () => {
     expect(screen.getByText("Posting bounty|failed|wallet|rejected")).toBeInTheDocument();
   });
 });
+
+describe("a transaction that was sent but reported as failed", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const run = async (landed: () => Promise<string | null>) => {
+    let tx!: ReturnType<typeof useTx>;
+    const Probe = () => ((tx = useTx()), null);
+    render(
+      <TxProvider>
+        <Probe />
+      </TxProvider>,
+    );
+    let out: string | null = null;
+    await act(async () => {
+      const p = tx
+        .track("Posting", "T", async () => {
+          tx.report("sending");
+          throw new Error("socket closed");
+        }, { once: true, retry: () => {}, landed })
+        .then((r) => (out = r), () => {});
+      await vi.advanceTimersByTimeAsync(10_000);
+      await p;
+    });
+    return { out, entry: tx.entries[0]! };
+  };
+  it("is done when the chain has it", async () => {
+    const { out, entry } = await run(async () => "found");
+    expect(out).toBe("found");
+    expect(entry.state).toBe("done");
+  });
+  it("can be tried again when the chain doesn't", async () => {
+    const { entry } = await run(async () => null);
+    expect(entry).toMatchObject({ state: "failed", landing: "no" });
+    expect(entry.retry).toBeDefined();
+  });
+  it("offers no second try when nobody could look", async () => {
+    const { entry } = await run(() => Promise.reject(new Error("offline")));
+    expect(entry.state).toBe("failed");
+    expect(entry.retry).toBeUndefined();
+  });
+});
