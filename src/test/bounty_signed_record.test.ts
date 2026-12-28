@@ -6,8 +6,8 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { deployContract, submitCallTx } from '@midnight-ntwrk/midnight-js-contracts';
-import { type ContractAddress } from '@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime';
+import { deployContract, submitCallTx } from '@midnightntwrk/midnight-js-contracts';
+import { type ContractAddress } from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
 import {
   encryptionKeys,
   freshCoin,
@@ -18,7 +18,7 @@ import {
   waitForShieldedBalance,
   type TokenColor,
 } from './coins.js';
-import type { EnvironmentConfiguration } from '@midnight-ntwrk/testkit-js';
+import type { EnvironmentConfiguration } from '@midnightntwrk/testkit-js';
 import pino from 'pino';
 import { WebSocket } from 'ws';
 
@@ -26,6 +26,7 @@ import { getConfig } from '../config.js';
 import { MidnightWalletProvider, resolveWallet, syncWallet, waitForNightThenDust } from '../wallet.js';
 import { buildProviders, ledgerState, type BountyProviders } from '../providers.js';
 import {
+  BountySignedRecordContract,
   CompiledBountySignedRecordContract,
   CompiledTestTokenContract,
   bountySignedRecordLedger,
@@ -34,7 +35,9 @@ import {
   testTokenZkConfigPath,
   Status,
 } from '../../contract/index.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
 import {
+  bountyWitnesses,
   createBountyPrivateState,
   randomScalar,
   NO_ANSWER,
@@ -50,6 +53,8 @@ const config = getConfig();
 const NETWORK = process.env['MIDNIGHT_NETWORK'] ?? 'local';
 const REMOTE = NETWORK !== 'local';
 const LONG = 45 * 60_000;
+// Three wallets that have never synced take about 47 minutes on Preview.
+const SETUP = REMOTE ? 150 * 60_000 : LONG;
 const REWARD = 100n;
 const STAKE = 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
@@ -122,13 +127,18 @@ describe(`bounty_signed_record on ${config.networkId}`, () => {
     const token = await (deployContract as any)(tokenProv, { compiledContract: CompiledTestTokenContract });
     const tokenAddress: ContractAddress = token.deployTxData.public.contractAddress;
     color = tokenColor('bounty:test-token', tokenAddress);
-    const bounty = await (deployContract as any)(alice.prov, {
+    const bounty = await deployImmutable(alice.prov, {
       compiledContract: CompiledBountySignedRecordContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
       args: [color.bytes, MIN_REWARD, MIN_WINDOW],
     });
     address = bounty.deployTxData.public.contractAddress;
+    await assertSafeBoard(alice.prov, CompiledBountySignedRecordContract, address, {
+      contract: new BountySignedRecordContract(bountyWitnesses),
+      ledger: bountySignedRecordLedger,
+      args: (s) => [s.rewardColor, s.minReward, s.minWindow],
+    }); // on chain, as deployed, and nobody can change it
 
     const keys = encryptionKeys(alice.wallet, bob.wallet);
     for (const [to, amount] of [[alice, REWARD], [bob, STAKE]] as const) {
@@ -143,7 +153,7 @@ describe(`bounty_signed_record on ${config.networkId}`, () => {
     }
     await waitForShieldedBalance(alice.wallet, color, REWARD, { logger });
     await waitForShieldedBalance(bob.wallet, color, STAKE, { logger });
-  }, LONG);
+  }, SETUP);
 
   afterAll(async () => {
     for (const p of [alice, bob]) if (p) await p.wallet.stop().catch(() => undefined);

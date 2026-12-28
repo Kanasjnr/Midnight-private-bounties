@@ -57,3 +57,9 @@ export function dateTime(t: bigint): string {
 export function short(text: string, head = 8, tail = 6): string {
   return text.length <= head + tail + 1 ? text : `${text.slice(0, head)}…${text.slice(-tail)}`;
 }
+
+const NETWORK_NAMES: Record<string, string> = { undeployed: "Local devnet", preview: "Preview", preprod: "Preprod", mainnet: "Mainnet" };
+
+export function networkName(id: string | null): string {
+  return id ? (NETWORK_NAMES[id] ?? id) : "Not connected";
+}

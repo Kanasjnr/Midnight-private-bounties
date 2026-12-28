@@ -3,21 +3,15 @@ import { ChevronDown, Lock } from "lucide-react";
 import { useWallet } from "@/hooks/use-wallet";
 import { NIGHT_COLOR } from "@/lib/tokens";
 import { useMidnightProviders } from "@/providers/midnight-providers";
-import { amount, short, SPECK_PER_DUST, STAR_PER_NIGHT, units } from "~/lib/format";
+import { amount, networkName, short, SPECK_PER_DUST, STAR_PER_NIGHT, units } from "~/lib/format";
 import { href, type Route } from "~/router";
 import { useSession } from "~/session";
 import { Button, cx, Dot, LinkButton } from "~/components/ui";
 import { Notifications } from "~/components/my-activity";
 
-const NETWORK_NAMES: Record<string, string> = { undeployed: "Local devnet", preview: "Preview", preprod: "Preprod", mainnet: "Mainnet" };
-
-export function networkName(id: string | null): string {
-  return id ? (NETWORK_NAMES[id] ?? id) : "Not connected";
-}
-
 export function Logo() {
   return (
-    <a href={href({ name: "board" })} className="inline-flex items-center gap-2 text-[15px] font-semibold tracking-tight text-fg no-underline">
+    <a href={href({ name: "board" })} className="inline-flex items-center gap-2 text-[17px] font-bold tracking-tight text-fg no-underline">
       <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none">
         <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" />
         <rect x="9" y="9" width="6" height="6" rx="1" fill="var(--color-brand)" />
@@ -42,9 +36,9 @@ export function TopBar({ route }: { route: Route }) {
 
   return (
     <header className="sticky top-0 z-20 border-b border-line bg-page/85 backdrop-blur-md">
-      <div className="mx-auto flex min-h-14 max-w-[1240px] flex-wrap items-center gap-x-8 gap-y-3 px-4 py-2.5 sm:px-8">
+      <div className="mx-auto flex min-h-16 max-w-[1240px] flex-wrap items-center gap-x-8 gap-y-3 px-4 py-2.5 sm:px-8">
         <Logo />
-        <nav aria-label="Main" className="flex flex-wrap gap-1">
+        <nav aria-label="Main" className="flex flex-wrap gap-6">
           {tabs.map((t) => {
             const on = t.route.name === route.name || (t.route.name === "board" && (route.name === "bounty" || route.name === "work"));
             return (
@@ -52,10 +46,10 @@ export function TopBar({ route }: { route: Route }) {
                 key={t.label}
                 href={href(t.route)}
                 aria-current={on ? "page" : undefined}
-                className={cx("inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-sm font-medium no-underline transition-colors hover:text-fg", on ? "bg-chip text-fg" : "text-muted")}
+                className={cx("inline-flex h-9 items-center gap-2 text-[15px] font-medium no-underline transition-colors hover:text-fg", on ? "text-fg" : "text-muted")}
               >
                 {t.label}
-                {t.badge ? <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-fg px-1 text-[11px] font-medium text-on-fg tabular">{t.badge}</span> : null}
+                {t.badge ? <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-sm bg-chip px-1.5 text-xs font-medium text-fg tabular">{t.badge}</span> : null}
               </a>
             );
           })}
@@ -82,7 +76,7 @@ function Balances() {
   const cell = "inline-flex items-baseline gap-1.5 px-3";
   const sep = <span aria-hidden="true" className="h-4 w-px bg-line-strong" />;
   return (
-    <div aria-label="Wallet balances" className="inline-flex h-8 items-center rounded-md border border-line bg-surface text-[13px]">
+    <div aria-label="Wallet balances" className="inline-flex h-9 items-center rounded-full border border-line bg-surface text-sm">
       <span className={cell} title="Unshielded NIGHT">
         <span className="tabular font-medium">{night === undefined ? "–" : units(night, STAR_PER_NIGHT)}</span>
         <span className="text-muted">NIGHT</span>
@@ -119,14 +113,14 @@ function Account() {
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={() => setOpen(!open)}
-        className="inline-flex h-8 items-center gap-2 rounded-md border border-line-strong pr-2.5 pl-1 text-[13px] font-medium transition-colors hover:border-line-hover hover:bg-raised"
+        className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong pr-3 pl-1 text-sm font-medium transition-colors hover:border-line-hover hover:bg-raised"
       >
-        <span aria-hidden="true" className="inline-flex size-6 items-center justify-center rounded-[5px] bg-chip text-[10px] font-semibold">
+        <span aria-hidden="true" className="inline-flex size-7 items-center justify-center rounded-full bg-chip text-[11px] font-semibold">
           {name.slice(0, 2).toUpperCase()}
         </span>
         {name}
-        {backup.needed && <Dot tone="warn" />}
-        <span className="sr-only">{backup.needed ? " (keys not backed up)" : ""}</span>
+        {backup.due && <Dot tone="warn" />}
+        <span className="sr-only">{backup.due ? " (keys not backed up)" : ""}</span>
         <ChevronDown aria-hidden="true" className="size-3.5" />
       </button>
       {open && (
@@ -139,8 +133,8 @@ function Account() {
             Shielded address
             <div className="mt-0.5 font-mono text-[12px] break-all text-fg-2">{shieldedAddress ? short(shieldedAddress, 18, 8) : "–"}</div>
           </div>
-          <a role="menuitem" href={href({ name: "setup" })} onClick={() => setOpen(false)} className="rounded-md px-2 py-1.5 text-sm text-fg no-underline hover:bg-chip">
-            Setup and proving
+          <a role="menuitem" href={href({ name: "settings" })} onClick={() => setOpen(false)} className="rounded-md px-2 py-1.5 text-sm text-fg no-underline hover:bg-chip">
+            Board settings
           </a>
           <a role="menuitem" href={href({ name: "backup" })} onClick={() => setOpen(false)} className="flex items-center justify-between rounded-md px-2 py-1.5 text-sm text-fg no-underline hover:bg-chip">
             Keys and backup

@@ -1,7 +1,7 @@
 // Posting a factor or signed-record bounty. Like the preimage form: details,
 // then a review of exactly what goes on chain, then one signed transaction.
 import { useState } from "react";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { DETAILS_MAX, parseAmount, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
 import { amount, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
@@ -149,7 +149,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
                     </datalist>
                   </Field>
                   <Field id="field" label="Field to check">
-                    <select id="field" value={field} onChange={(e) => setField(Number(e.target.value))} className="h-10 rounded-md border border-line-strong bg-page px-2.5 text-fg">
+                    <select id="field" value={field} onChange={(e) => setField(Number(e.target.value))} className="h-11 rounded-lg border border-line-strong bg-surface px-3 text-fg">
                       {fields.map((f, i) => (
                         <option key={f} value={i + 1}>
                           {f}
@@ -165,7 +165,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
               </>
             )}
             <Field id="reward" label="Reward" aside={short ? <MintButton /> : undefined} hint={<span className="text-[13px] text-muted">{rewardBalance !== null ? `You hold ${amount(rewardBalance)} TEST. ` : ""}At least {amount(state.minReward)}.</span>}>
-              <div className="flex h-10 items-center rounded-md border border-line-strong bg-page pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
+              <div className="flex h-11 items-center rounded-lg border border-line-strong bg-surface pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
                 <input id="reward" inputMode="numeric" value={reward} onChange={(e) => setReward(e.target.value)} className="h-full min-w-0 flex-1 border-0 bg-transparent px-3 tabular text-fg outline-none" />
                 <span className="text-sm text-muted">TEST</span>
               </div>
@@ -193,10 +193,10 @@ export function TemplatePostForm({ t }: { t: Template }) {
         ) : (
           <section className="flex flex-col gap-6">
             <div className="flex flex-col gap-2">
-              <h1 className="m-0 text-3xl font-semibold tracking-tight">Review</h1>
+              <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Review</h1>
               <p className="m-0 text-muted">This goes on chain exactly as shown, and can't be edited or removed later.</p>
             </div>
-            <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] overflow-hidden rounded-[10px] border border-line text-sm">
+            <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] overflow-hidden rounded-lg border border-line text-sm">
               {(
                 [
                   ["Template", TEMPLATES[t].name],

@@ -13,16 +13,16 @@
 // Seed file: generated once by `yarn new:ui`, then yours to edit. The drift
 // check ignores it.
 import { readFileSync } from "node:fs";
-import { describe, expect, expectTypeOf, it } from "vitest";
-import type { FinalizedCallTxData } from "@midnight-ntwrk/midnight-js-contracts";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import type { FinalizedCallTxData } from "@midnightntwrk/midnight-js-contracts";
 import {
   createCircuitContext,
   createConstructorContext,
   sampleContractAddress,
   type CircuitContext,
   type CircuitResults,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, witnesses } from "../../../contract/witnesses.js";
 import {
@@ -36,6 +36,8 @@ import {
   actionError,
   ANSWER_BYTES,
   bountyViews,
+  COMMIT_DELAY,
+  commitTo,
   decodeAnswer,
   DETAILS_MAX,
   encodeAnswer,
@@ -78,19 +80,21 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The contract between calls: its state, and a call that advances it. */
 class Board {
+  /** Block time later calls see, in seconds; undefined follows the clock. */
+  time: bigint | undefined;
   data!: Awaited<ReturnType<typeof contract.initialState>>["currentContractState"]["data"];
   // The deploy-time minimums. The refund test waits out a short deadline, so
   // no minimum window by default. Ledger 9's constructor is async, hence create().
   static async create(poster: PS, minReward = 1n, minWindow = 0n): Promise<Board> {
     const b = new Board();
-    b.data = (await contract.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, minReward, minWindow)).currentContractState.data;
+    b.data = (await contract.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, minReward, minWindow, 60n)).currentContractState.data;
     return b;
   }
   get ledger(): Ledger {
     return ledger(this.data);
   }
   private ctx(circuitId: string, pk: string, ps: PS): CircuitContext<PS> {
-    return createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: this.data, privateState: ps });
+    return createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: this.data, privateState: ps, ...(this.time === undefined ? {} : { time: Number(this.time) }) });
   }
   /** Run a circuit as (coin key, private state); on success the board moves on. */
   async call<R>(circuitId: string, pk: string, ps: PS, fn: (ctx: CircuitContext<PS>) => Promise<CircuitResults<PS, R>>): Promise<CircuitResults<PS, R>> {
@@ -107,6 +111,15 @@ class Board {
       return err instanceof Error ? err.message : String(err);
     }
   }
+}
+
+/** The solver's first step. Moves the board's clock to when the commitment is usable. */
+async function commit(board: Board, ps: PS, id: Uint8Array, answerText: string): Promise<bigint> {
+  const usableAt = nowSec() + 65n;
+  board.time = undefined;
+  await board.call("commit", SOLVER_PK, ps, (ctx) => c.commit(ctx, pureCircuits.commitmentFor(id, ps.sk, encodeAnswer(answerText)), usableAt));
+  board.time = usableAt;
+  return usableAt;
 }
 
 /** What postNewBounty does, against the in-memory board. */
@@ -136,11 +149,13 @@ async function expectMirrors(
   id: Uint8Array,
   answerText?: string,
 ) {
-  const predicted = actionError(action, board.ledger, row(board, id, ps), nowSec(), answerText);
+  const usableAt = action === "submit" && answerText !== undefined ? await commit(board, ps, id, answerText) : 0n;
+  const predicted = actionError(action, board.ledger, row(board, id, ps), board.time ?? nowSec(), answerText);
   const solverPs = answerText === undefined ? ps : { ...ps, answer: encodeAnswer(answerText) };
   const actual = await board.errorOf(action, pk, solverPs, (ctx) =>
-    action === "submit" ? c.submit(ctx, id, freshCoin(COLOR.hex, 0n)) : c.refund(ctx, id),
+    action === "submit" ? c.submit(ctx, id, freshCoin(COLOR.hex, 0n), usableAt) : c.refund(ctx, id, freshCoin(COLOR.hex, 0n)),
   );
+  board.time = undefined;
   if (predicted === null) expect(actual).toBeNull();
   else expect(actual).toContain(predicted);
 }
@@ -183,9 +198,11 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
 
     // Surrounding whitespace doesn't matter: the UI trims before encoding.
     await expectMirrors(board, "submit", SOLVER_PK, solver, id, `  ${ANSWER}\n`);
+    const usableAt = await commit(board, solver, id, ANSWER);
     const res = await board.call("submit", SOLVER_PK, { ...solver, answer: encodeAnswer(ANSWER) }, (ctx) =>
-      c.submit(ctx, id, freshCoin(COLOR.hex, 0n)),
+      c.submit(ctx, id, freshCoin(COLOR.hex, 0n), usableAt),
     );
+    board.time = undefined;
     // One payout coin, worth exactly the reward, to the solver.
     expect(paid(res, SOLVER_PK, REWARD)).toHaveLength(1);
     // The listing keeps the reward after the payout empties the escrow.
@@ -212,10 +229,66 @@ describe("private-bounties contract (in memory)", { timeout: 60_000 }, () => {
     await expectMirrors(board, "submit", SOLVER_PK, solver, id, ANSWER);
     await expectMirrors(board, "refund", SOLVER_PK, solver, id);
     await expectMirrors(board, "refund", POSTER_PK, poster, id);
-    const res = await board.call("refund", POSTER_PK, poster, (ctx) => c.refund(ctx, id));
+    const res = await board.call("refund", POSTER_PK, poster, (ctx) => c.refund(ctx, id, freshCoin(COLOR.hex, 0n)));
     expect(paid(res, POSTER_PK, REWARD)).toHaveLength(1);
     expect(row(board, id, poster)).toMatchObject({ status: Status.REFUNDED, reward: REWARD });
     await expectMirrors(board, "refund", POSTER_PK, poster, id);
+  });
+
+  it("commits once, reuses it on a retry, and ignores a copy with a later time", async () => {
+    vi.useFakeTimers();
+    try {
+      const at = BigInt(Math.floor(Date.now() / 1000));
+      const entries: { digest: bigint; usableAt: bigint }[] = [];
+      const commitFn = vi.fn(async (digest: bigint, usableAt: bigint) => void entries.push({ digest, usableAt }));
+      const solve = async (deadline = at + 100_000n) => {
+        const done = commitTo({ commitments: entries, commitDelay: COMMIT_DELAY }, 7n, deadline, commitFn);
+        done.catch(() => {});
+        await vi.runAllTimersAsync();
+        return done;
+      };
+      await expect(solve(at + 700n)).rejects.toThrow(/enough time left/);
+      expect(commitFn).not.toHaveBeenCalled();
+      const usableAt = await solve();
+      expect(usableAt).toBeGreaterThanOrEqual(at + COMMIT_DELAY);
+      expect(BigInt(Math.floor(Date.now() / 1000))).toBeGreaterThan(usableAt);
+      entries.unshift({ digest: 7n, usableAt: usableAt + 1_000_000n });
+      expect(await solve()).toEqual(usableAt);
+      expect(commitFn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends a refused commit again with a new time, but not one the user turned down", async () => {
+    vi.useFakeTimers();
+    try {
+      const refusal = () => new Error("submitTx rejected the transaction (circuit 'commit').", { cause: new Error("rejected by the node") });
+      const declined = new Error("submitTx rejected the transaction (circuit 'commit').", { cause: Object.assign(new Error("no"), { code: "Rejected" }) });
+      const solve = async (commitFn: (digest: bigint, usableAt: bigint) => Promise<void>) => {
+        const at = BigInt(Math.floor(Date.now() / 1000));
+        const done = commitTo({ commitments: [], commitDelay: COMMIT_DELAY }, 7n, at + 100_000n, commitFn);
+        done.catch(() => {});
+        await vi.runAllTimersAsync();
+        return done;
+      };
+      const second = vi.fn<(digest: bigint, usableAt: bigint) => Promise<void>>().mockRejectedValueOnce(refusal()).mockResolvedValue();
+      const usableAt = await solve(second);
+      expect(second).toHaveBeenCalledTimes(2);
+      expect(second.mock.calls[1]).toEqual([7n, usableAt]);
+      expect(usableAt).toBeGreaterThan(second.mock.calls[0]![1]);
+
+      const never = vi.fn(async () => Promise.reject(refusal()));
+      await expect(solve(never)).rejects.toThrow(/submitTx rejected/);
+      expect(never).toHaveBeenCalledTimes(3);
+      for (const err of [declined, new Error("balanceTx rejected the transaction")]) {
+        const once = vi.fn(async () => Promise.reject(err));
+        await expect(solve(once)).rejects.toThrow(err.message);
+        expect(once).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("gives every bounty its own pseudonym and key", async () => {
@@ -323,10 +396,10 @@ describe("private-bounties circuit wrappers (types)", () => {
     expectTypeOf<Awaited<ReturnType<typeof submit>>>().toEqualTypeOf<
       FinalizedCallTxData<Contract, "submit">
     >();
-    expectTypeOf<Parameters<typeof submit>["length"]>().toEqualTypeOf<3>();
+    expectTypeOf<Parameters<typeof submit>["length"]>().toEqualTypeOf<4>();
     expectTypeOf<Awaited<ReturnType<typeof refund>>>().toEqualTypeOf<
       FinalizedCallTxData<Contract, "refund">
     >();
-    expectTypeOf<Parameters<typeof refund>["length"]>().toEqualTypeOf<2>();
+    expectTypeOf<Parameters<typeof refund>["length"]>().toEqualTypeOf<3>();
   });
 });

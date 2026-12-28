@@ -1,4 +1,4 @@
-// The app's small set of building blocks, styled with the Midnight tokens in
+// The app's small set of building blocks, styled with the tokens in
 // index.css. Pages compose these rather than styling buttons and fields
 // one by one, so the whole app reads as one system.
 import { forwardRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
@@ -15,14 +15,14 @@ type Variant = "primary" | "ghost" | "quiet";
 type Size = "sm" | "md" | "lg";
 
 const VARIANTS: Record<Variant, string> = {
-  primary: "bg-fg text-on-fg hover:bg-fg-2 disabled:bg-chip disabled:text-faint",
-  ghost: "border border-line-strong bg-surface text-fg hover:border-line-hover hover:bg-raised disabled:text-faint disabled:hover:border-line-strong disabled:hover:bg-surface",
+  primary: "bg-brand text-on-brand hover:bg-brand-hover disabled:bg-chip disabled:text-faint",
+  ghost: "border border-line-strong bg-transparent text-fg hover:border-line-hover hover:bg-raised disabled:text-faint disabled:hover:border-line-strong disabled:hover:bg-transparent",
   quiet: "text-link hover:text-link-hover disabled:text-faint",
 };
 const SIZES: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-[13px]",
-  md: "h-8 px-3 text-sm",
-  lg: "h-10 px-4 text-sm",
+  sm: "h-8 px-3.5 text-[13px]",
+  md: "h-9 px-4 text-sm",
+  lg: "h-10 px-4.5 text-sm",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -41,7 +41,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       disabled={disabled || busy}
       className={cx(
-        "inline-flex shrink-0 items-center justify-center gap-2 rounded-md font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed",
+        "inline-flex shrink-0 items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed",
         VARIANTS[variant],
         variant === "quiet" ? "h-auto px-0" : SIZES[size],
         className,
@@ -55,12 +55,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 });
 
 /** A link styled as a button. */
-export function LinkButton({ href, variant = "primary", size = "md", className, children }: { href: string; variant?: Variant; size?: Size; className?: string; children: ReactNode }) {
+/** `external` opens another site in a new tab. */
+export function LinkButton({ href, variant = "primary", size = "md", className, external = false, children }: { href: string; variant?: Variant; size?: Size; className?: string; external?: boolean; children: ReactNode }) {
   return (
     <a
       href={href}
+      {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
       className={cx(
-        "inline-flex shrink-0 items-center justify-center gap-2 rounded-md font-medium whitespace-nowrap no-underline transition-colors",
+        "inline-flex shrink-0 items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap no-underline transition-colors",
         VARIANTS[variant],
         variant === "quiet" ? "px-0" : SIZES[size],
         className,
@@ -72,10 +74,10 @@ export function LinkButton({ href, variant = "primary", size = "md", className, 
 }
 
 const FIELD =
-  "w-full rounded-md border border-line-strong bg-page px-3 text-fg outline-none transition-[border-color,box-shadow] hover:border-line-hover focus:border-focus focus:ring-3 focus:ring-focus/15";
+  "w-full rounded-lg border border-line-strong bg-surface px-3.5 text-fg outline-none transition-[border-color,box-shadow] hover:border-line-hover focus:border-focus focus:ring-3 focus:ring-focus/15";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
-  return <input ref={ref} className={cx(FIELD, "h-10", className)} {...rest} />;
+  return <input ref={ref} className={cx(FIELD, "h-11", className)} {...rest} />;
 });
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea({ className, ...rest }, ref) {
@@ -87,7 +89,7 @@ export function Field({ id, label, aside, hint, children }: { id: string; label:
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
-        <label htmlFor={id} className="text-sm font-medium">
+        <label htmlFor={id} className="text-sm font-semibold">
           {label}
         </label>
         {typeof aside === "string" ? <span className="font-mono text-xs text-faint">{aside}</span> : aside}
@@ -122,7 +124,7 @@ export function StatusText({ label, tone }: { label: string; tone: Tone }) {
 }
 
 export function Chip({ children, className }: { children: ReactNode; className?: string }) {
-  return <span className={cx("inline-flex h-5 items-center rounded-[5px] bg-chip px-1.5 text-xs font-medium text-muted", className)}>{children}</span>;
+  return <span className={cx("inline-flex h-5 items-center rounded-sm bg-chip px-1.5 text-xs font-medium text-muted", className)}>{children}</span>;
 }
 
 /** An amount in the mono face with its unit after it. */
@@ -164,7 +166,7 @@ export function Panel({ children, className, tone = "plain" }: { children: React
     bad: "border-bad-line bg-bad-bg",
     ok: "border-ok-line bg-ok-bg",
   };
-  return <div className={cx("rounded-[10px] border", tones[tone], className)}>{children}</div>;
+  return <div className={cx("rounded-lg border", tones[tone], className)}>{children}</div>;
 }
 
 /** A label and value list, like the details beside a bounty. */

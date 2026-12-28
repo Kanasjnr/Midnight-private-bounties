@@ -1,6 +1,7 @@
 // The chat box for reviewed work, and the stores behind it: a thread's
 // messages decrypted as the relays deliver them, and a poster's inbox of
 // applications. No effects: each is an external store, cached by its tag.
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useMemo, useState } from "react";
 import { CornerDownRight, Lock, Pencil, Reply } from "lucide-react";
 import type { Event } from "nostr-tools/pure";
@@ -65,11 +66,33 @@ export interface Inbound extends OpenedApplication {
   at: number;
 }
 
+/** A contact key as text, to compare or remember it. */
+export const contactId = (p: Point): string => `${p.x}:${p.y}`;
+
+/** Where the assigned contributor's chat key is remembered. It's a public key, so browser storage is fine. */
+export const contactPin = (address: string | null, idHex: string) => `private-bounties-app:contributor:${address}:${idHex}`;
+
+/** What's remembered there: whose key it is as well, so it says nothing about a later contributor. */
+export const pinFor = (a: Pick<Inbound, "pseudonym" | "contact">) => `${toHex(a.pseudonym)}:${contactId(a.contact)}`;
+
+/**
+ * Whether an inbox entry is the assigned contributor's. Their pseudonym is
+ * public, so anyone can write under it: "impostor" when another key is
+ * remembered for them, "unsure" when none is and more than one person claims it.
+ */
+export function whoIs(a: Inbound, all: Inbound[], assigned: string | null, pin: string | null): "contributor" | "impostor" | "unsure" | "other" {
+  if (toHex(a.pseudonym) !== assigned) return "other";
+  if (pin?.startsWith(`${assigned}:`)) return pinFor(a) === pin ? "contributor" : "impostor";
+  return all.filter((b) => toHex(b.pseudonym) === assigned).length === 1 ? "contributor" : "unsure";
+}
+
 const inboxes = new Map<string, Store<Inbound[] | null>>();
 /**
  * A poster's applications for one bounty, opened with their key; one store
- * per inbox tag. The latest code from each applicant (by pseudonym) wins, so
- * re-applying replaces. The ledger is only used for the bounty's poster key,
+ * per inbox tag. The latest code from each applicant (by pseudonym and contact
+ * key) wins, so re-applying replaces. An honest applicant's contact key never
+ * changes, so the same pseudonym with another key is somebody else and stays a
+ * separate entry (third audit). The ledger is only used for the bounty's poster key,
  * which never changes.
  */
 export function inboxStore(tag: string, state: WorkLedger, address: string, v: WorkView, posterSeed: Uint8Array): Store<Inbound[] | null> {
@@ -81,7 +104,7 @@ export function inboxStore(tag: string, state: WorkLedger, address: string, v: W
       (apps) => {
         const latest = new Map<string, Inbound>();
         for (const a of apps) {
-          const k = a.pseudonym.join(",");
+          const k = `${a.pseudonym.join(",")}:${contactId(a.contact)}`;
           const prev = latest.get(k);
           if (!prev || prev.at < a.at) latest.set(k, a);
         }
@@ -138,7 +161,7 @@ export function ChatBox({ ch, other, beforeSend }: { ch: Channel; other: string;
   };
 
   return (
-    <div className="flex flex-col rounded-[10px] border border-line bg-surface">
+    <div className="flex flex-col rounded-lg border border-line bg-surface">
       <div className="flex max-h-[420px] min-h-28 flex-col gap-3 overflow-y-auto px-4 py-4">
         {messages === null ? (
           <span className="text-sm text-faint">Opening the conversation…</span>
@@ -206,7 +229,7 @@ export function ChatBox({ ch, other, beforeSend }: { ch: Channel; other: string;
         </div>
         <span className="flex items-center gap-1.5 text-[12px] text-faint">
           <Lock aria-hidden="true" className="size-3" />
-          {tooLong ? <span className="text-warn">Keep it under {MESSAGE_MAX} characters.</span> : "Encrypted in this browser. Relays carry it but can't read it or tell who you are."}
+          {tooLong ? <span className="text-warn">Keep it under {MESSAGE_MAX} characters.</span> : "Encrypted in this browser. Relays carry it and can't read it, but they do see your IP address."}
         </span>
         {error && <span className="text-sm text-bad">{error}</span>}
       </form>

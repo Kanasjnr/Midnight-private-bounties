@@ -4,8 +4,8 @@
 // there is one without an API key: Preview, and the local devnet.
 // Preprod and Mainnet go through Blockfrost, which needs a project ID, so
 // browsing those still needs a wallet.
-import { indexerPublicDataProvider } from "@midnight-ntwrk/midnight-js-indexer-public-data-provider";
-import type { PublicDataProvider } from "@midnight-ntwrk/midnight-js-types";
+import { indexerPublicDataProvider } from "@midnightntwrk/midnight-js-indexer-public-data-provider";
+import type { PublicDataProvider } from "@midnightntwrk/midnight-js-types";
 
 const INDEXERS: Record<string, { http: string; ws: string }> = {
   preview: {

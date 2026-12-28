@@ -83,7 +83,7 @@ export async function openChannel(mine: bigint, theirs: Point, id: Uint8Array): 
 
 /** What a message says, inside the encryption. */
 interface Body {
-  v: 1;
+  v: 2;
   text: string;
   /** The message this one answers. */
   re?: string;
@@ -103,14 +103,21 @@ function unb64(s: string): Uint8Array {
   return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 }
 
-/** A signed, encrypted event for one message. The thread is bound into the AES associated data. */
+/**
+ * What the encryption vouches for besides the text: the thread and who wrote it.
+ * Without the author, anyone could sign a copy of your message with their own key,
+ * and it would show as the other side's (third audit).
+ */
+const bound = (thread: string, author: string) => buf(enc.encode(`pb:chat:2:${thread}:${author}`));
+
+/** A signed, encrypted event for one message. */
 export async function sealMessage(ch: Channel, text: string, opts: { re?: string; edit?: string } = {}): Promise<Event> {
   const t = text.trim();
   if (!t) throw new Error("Write something first");
   if ([...t].length > MESSAGE_MAX) throw new Error(`Keep it under ${MESSAGE_MAX} characters`);
-  const body: Body = { v: 1, text: t, at: Date.now(), ...(opts.re ? { re: opts.re } : {}), ...(opts.edit ? { edit: opts.edit } : {}) };
+  const body: Body = { v: 2, text: t, at: Date.now(), ...(opts.re ? { re: opts.re } : {}), ...(opts.edit ? { edit: opts.edit } : {}) };
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: buf(enc.encode(ch.thread)) }, ch.key, enc.encode(JSON.stringify(body))));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bound(ch.thread, ch.me) }, ch.key, enc.encode(JSON.stringify(body))));
   return finalizeEvent({ kind: CHAT_KIND, created_at: Math.floor(body.at / 1000), tags: [["z", ch.thread]], content: `${b64(iv)}.${b64(ct)}` }, ch.signer);
 }
 
@@ -126,9 +133,9 @@ export async function openMessage(ch: Channel, ev: Event): Promise<Sealed | null
   const [iv, ct] = ev.content.split(".");
   if (!iv || !ct) return null;
   try {
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf(unb64(iv)), additionalData: buf(enc.encode(ch.thread)) }, ch.key, buf(unb64(ct)));
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf(unb64(iv)), additionalData: bound(ch.thread, ev.pubkey) }, ch.key, buf(unb64(ct)));
     const body = JSON.parse(dec.decode(plain)) as Body;
-    if (body.v !== 1 || typeof body.text !== "string" || typeof body.at !== "number") return null;
+    if (body.v !== 2 || typeof body.text !== "string" || typeof body.at !== "number") return null;
     return { id: ev.id, author: ev.pubkey, body };
   } catch {
     return null;

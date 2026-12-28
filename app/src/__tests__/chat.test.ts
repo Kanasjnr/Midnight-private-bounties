@@ -5,7 +5,7 @@
 // poster, messages round-trip and fail closed for anyone else, and edits only
 // count from the author.
 import { describe, expect, it } from "vitest";
-import { verifyEvent } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, verifyEvent } from "nostr-tools/pure";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { randomScalar } from "../../../contract/witnesses.js";
 import { newPrivateState } from "@/midnight/private-bounties-api";
@@ -44,6 +44,16 @@ describe("chat", () => {
     const stranger = await openChannel(randomScalar(), publicKeyOf(randomScalar()), ID);
     expect(await openMessage(stranger, ev)).toBeNull();
     await expect(sealMessage(applicantSide, "   ")).rejects.toThrow("Write something first");
+  });
+
+  it("rejects a message somebody else signed again under their own key (third audit)", async () => {
+    const { posterSide, applicantSide } = await ends();
+    const mine = await sealMessage(applicantSide, "Can you raise the reward?");
+    const replayed = finalizeEvent({ kind: mine.kind, created_at: mine.created_at + 60, tags: mine.tags, content: mine.content }, generateSecretKey());
+    expect(verifyEvent(replayed)).toBe(true);
+    expect(await openMessage(applicantSide, replayed)).toBeNull();
+    expect(await openMessage(posterSide, replayed)).toBeNull();
+    expect(await openMessage(posterSide, mine)).not.toBeNull();
   });
 
   it("applies edits only from the author, and links replies", async () => {

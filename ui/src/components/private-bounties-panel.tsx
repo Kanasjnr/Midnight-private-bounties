@@ -24,7 +24,7 @@
 // check ignores it.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Copy, Loader2 } from "lucide-react";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -54,6 +54,7 @@ import {
   postNewBounty,
   readAnswer,
   readPrivateState,
+  freshCoin,
   refund,
   Status,
   submitAnswer,
@@ -582,7 +583,7 @@ function BoardCard(props: {
       <CardHeader>
         <CardTitle>Bounties</CardTitle>
         <CardDescription>
-          Every bounty on this contract, streamed from the indexer. Solving takes one transaction:
+          Every bounty on this contract, streamed from the indexer. Solving takes two transactions, a few minutes apart: a commitment to the answer, then
           the proof checks your answer, encrypts it to the poster, and pays you the reward.
         </CardDescription>
       </CardHeader>
@@ -643,7 +644,7 @@ function BoardCard(props: {
                     onClick={() =>
                       void logged("refund", async () => {
                         if (!contract) return;
-                        const tx = await refund(contract, b.id);
+                        const tx = await refund(contract, b.id, freshCoin(colorHex, 0n));
                         return { txId: tx.public.txId, blockHeight: tx.public.blockHeight, note: `bounty ${short}` };
                       })
                     }

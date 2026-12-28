@@ -34,15 +34,20 @@
 // call() and expectRejects() here are async too.
 
 import {
+  type AlignedValue,
   type ChargedState,
   type CircuitContext,
   type CircuitResults,
   type ConstructorContext,
   type ConstructorResult,
+  CostModel,
+  type Op,
+  QueryContext,
   createCircuitContext,
   createConstructorContext,
   sampleContractAddress,
-} from '@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime';
+} from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
+import * as v9 from '@midnightntwrk/midnight-js-protocol/v9';
 
 /** Coin public key used when the test doesn't pick one (hex, 32 bytes). */
 export const SIM_COIN_PUBLIC_KEY = '00'.repeat(32);
@@ -90,6 +95,8 @@ export class Sim<C extends SimContract<PS>, PS, L> {
   coinPublicKey: string;
   /** The private state the next call's witnesses see. Assign to swap it. */
   privateState: PS;
+  /** Block time later calls see, in seconds; undefined follows the wall clock. */
+  time: bigint | undefined;
   /** The context the last call returned: zswap inputs/outputs, gas, etc. */
   lastContext: CircuitContext<PS> | undefined;
 
@@ -138,6 +145,7 @@ export class Sim<C extends SimContract<PS>, PS, L> {
       coinPublicKeyOrZswapState: this.coinPublicKey,
       contractState: this.state,
       privateState: this.privateState,
+      ...(this.time === undefined ? {} : { time: Number(this.time) }),
     });
     const out = await (
       fn as (ctx: CircuitContext<PS>, ...a: unknown[]) => Promise<CircuitResults<PS, CircuitResult<C, K>>>
@@ -146,6 +154,59 @@ export class Sim<C extends SimContract<PS>, PS, L> {
     this.privateState = out.context.callContext.currentPrivateState as PS;
     this.lastContext = out.context;
     return { result: out.result, ledger: this.decode(this.state) };
+  }
+
+  /** The public state, to go back to with restore(). */
+  snapshot(): ChargedState {
+    return this.state;
+  }
+
+  restore(state: ChargedState): void {
+    this.state = state;
+  }
+
+  /** What the last call read and wrote on the ledger: what a pending transaction carries. */
+  lastTranscript(): Op<AlignedValue>[] {
+    const proof = this.lastContext?.callProofDataTrace.at(-1);
+    if (!proof) throw new Error('no call to take a transcript from');
+    return proof.publicTranscript;
+  }
+
+  /**
+   * Applies a transcript to the current state. Like a node, it throws if
+   * anything the call read has changed since. It leaves out gas and effects.
+   */
+  replay(program: Op<AlignedValue>[]): void {
+    const expected: AlignedValue[] = [];
+    const ops = program.map((op): Op<null> => {
+      if (typeof op !== 'object' || !('popeq' in op)) return op as Op<null>;
+      expected.push(op.popeq.result);
+      return { popeq: { ...op.popeq, result: null } };
+    });
+    const context = new QueryContext(this.state, this.address);
+    context.block = this.lastContext!.callContext.currentQueryContext.block;
+    const { events, context: after } = context.query(ops, CostModel.initialCostModel());
+    const reads = events.flatMap((e) => (e.tag === 'read' ? [e.content] : []));
+    const text = (v: AlignedValue[]) => JSON.stringify(v, (_k, x: unknown) => (x instanceof Uint8Array ? hex(x) : typeof x === 'bigint' ? `${x}` : x));
+    if (text(reads) !== text(expected)) throw new Error('the ledger changed since this call was proved');
+    this.state = after.state;
+  }
+
+  /**
+   * Prices a transcript against the current state, the way a real call is
+   * priced when it's made: its cost there, plus the ledger's allowance.
+   * Returns a check that throws if it costs more than that on a later state.
+   */
+  priced(program: Op<AlignedValue>[]): (state: ChargedState) => void {
+    const at = (state: ChargedState) => {
+      const context = new v9.QueryContext(new v9.ChargedState(v9.StateValue.decode(state.state.encode())), this.address);
+      context.block = this.lastContext!.callContext.currentQueryContext.block;
+      return context;
+    };
+    const call = new v9.PreTranscript(at(this.state), program);
+    const [parts] = v9.partitionTranscripts([call], v9.LedgerParameters.initialParameters());
+    const transcript = parts![0] ?? parts![1]!;
+    return (state) => void at(state).runTranscript(transcript, v9.CostModel.initialCostModel());
   }
 
   /** The decoded public ledger, as an indexer would show it. */

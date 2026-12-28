@@ -5,10 +5,11 @@ import { useState, type ReactNode } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { pureCircuits } from "@/midnight/contract";
 import { useMidnightProviders } from "@/providers/midnight-providers";
-import {
+import { COMMIT_LANDING,
   actionError,
   encodeAnswer,
   readAnswer,
+  freshCoin,
   refund,
   Status,
   submitAnswer,
@@ -18,6 +19,7 @@ import { statusOf } from "~/lib/board";
 import { ago, amount, dateTime, short, span } from "~/lib/format";
 import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import { href, type Route } from "~/router";
+import { useTx } from "~/tx";
 import { useSession } from "~/session";
 import { Loading } from "~/pages/board";
 import { TemplateBounty } from "~/pages/template-bounty";
@@ -138,10 +140,11 @@ function Details({ b, extra }: { b: BountyView; extra?: [ReactNode, ReactNode][]
 }
 
 function SolverView({ b }: { b: BountyView }) {
-  const { state, deployment, now, colorHex, run, solvedHere, hidden } = useSession();
+  const { state, deployment, boardAddress: address, now, colorHex, run, solvedHere, hidden } = useSession();
   const { proving } = useMidnightProviders();
+  const tx = useTx();
   const [answer, setAnswer] = useState("");
-  const { contract, providers, address, busy } = deployment;
+  const { contract, providers, busy } = deployment;
   if (!state || !address) return null;
 
   const text = answer.trim();
@@ -161,7 +164,7 @@ function SolverView({ b }: { b: BountyView }) {
 
   const submit = async () => {
     if (!contract || !providers || !colorHex) return;
-    const ok = await run("Submitting answer", title, () => submitAnswer(contract, providers, address, b.id, answer, colorHex), {
+    const ok = await run("Submitting answer", title, () => submitAnswer(contract, providers, address, b.id, answer, colorHex, () => tx.report("waiting")), {
       href: () => href({ name: "bounty", address, id: b.idHex }),
     });
     if (ok) {
@@ -252,12 +255,13 @@ function SolverView({ b }: { b: BountyView }) {
           </div>
           {proving.mode === "wallet" && (
             <p className="m-0 text-sm text-warn">
-              Your wallet is set to make the proof, so it sees your answer. <a href={href({ name: "setup" })} className="text-link">Prove on this machine</a> to keep it here.
+              Your wallet is set to make the proof, so it sees your answer. <a href={href({ name: "settings" })} className="text-link">Prove on this machine</a> to keep it here.
             </p>
           )}
           <p className="m-0 text-sm text-faint">
-            The proof is made on your machine. Expect a few minutes in all, with one approval in your wallet. You only need DUST for
-            the fee: the reward is paid in the same transaction.
+            It takes two approvals in your wallet, about {span(state.commitDelay + COMMIT_LANDING)} apart: first you commit to your answer without
+            showing it, then you submit it. That's what stops the poster from reading your answer on its way in and claiming the
+            reward first. Keep this tab open. You only need DUST for the fees.
           </p>
         </section>
         </WalletGate>
@@ -267,7 +271,7 @@ function SolverView({ b }: { b: BountyView }) {
 }
 
 function PosterView({ b }: { b: BountyView }) {
-  const { state, deployment, now, ps, run, read } = useSession();
+  const { state, deployment, now, colorHex, ps, run, read } = useSession();
   const { contract, address, busy } = deployment;
   const [plain, setPlain] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -310,7 +314,7 @@ function PosterView({ b }: { b: BountyView }) {
       aside={
         <>
           <Details b={b} extra={[["Listed", "On the public board"]]} />
-          <section aria-labelledby="key-title" className="flex flex-col gap-2 rounded-[10px] border border-line p-4 text-sm">
+          <section aria-labelledby="key-title" className="flex flex-col gap-2 rounded-lg border border-line p-4 text-sm">
             <h2 id="key-title" className="m-0 text-[15px] font-semibold">
               Key for this bounty
             </h2>
@@ -366,8 +370,8 @@ function PosterView({ b }: { b: BountyView }) {
               busy={busy === "Claiming refund"}
               onClick={() =>
                 void run("Claiming refund", title, async () => {
-                  if (!contract) throw new Error("Not joined to this board");
-                  return refund(contract, b.id);
+                  if (!contract || !colorHex) throw new Error("Not joined to this board");
+                  return refund(contract, b.id, freshCoin(colorHex, 0n));
                 })
               }
             >

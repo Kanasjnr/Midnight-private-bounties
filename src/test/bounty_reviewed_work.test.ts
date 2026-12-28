@@ -16,7 +16,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { deployContract, submitCallTx } from '@midnight-ntwrk/midnight-js-contracts';
+import { deployContract, submitCallTx } from '@midnightntwrk/midnight-js-contracts';
 import {
   CompactTypeBytes,
   CompactTypeVector,
@@ -24,7 +24,7 @@ import {
   encodeCoinPublicKey,
   encodeContractAddress,
   persistentHash,
-} from '@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime';
+} from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
 import {
   encryptionKeys,
   freshCoin,
@@ -37,7 +37,7 @@ import {
   type TokenColor,
 } from './coins.js';
 import { assertNotInPublicState } from './sim.js';
-import type { EnvironmentConfiguration } from '@midnight-ntwrk/testkit-js';
+import type { EnvironmentConfiguration } from '@midnightntwrk/testkit-js';
 import pino from 'pino';
 import { WebSocket } from 'ws';
 
@@ -45,6 +45,7 @@ import { getConfig } from '../config.js';
 import { MidnightWalletProvider, resolveWallet, syncWallet, waitForNightThenDust } from '../wallet.js';
 import { buildProviders, ledgerState, type BountyProviders } from '../providers.js';
 import {
+  BountyReviewedWorkContract,
   CompiledBountyReviewedWorkContract,
   CompiledTestTokenContract,
   bountyReviewedWorkLedger,
@@ -55,7 +56,8 @@ import {
   type BountyReviewedWorkLedger,
   type Terms,
 } from '../../contract/index.js';
-import { createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
+import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
+import { bountyWitnesses, createBountyPrivateState, randomScalar, NO_ANSWER } from '../../contract/witnesses.js';
 import { posterKeyFor } from '../../contract/keys.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
@@ -65,19 +67,22 @@ const config = getConfig();
 const NETWORK = process.env['MIDNIGHT_NETWORK'] ?? 'local';
 const REMOTE = NETWORK !== 'local';
 const LONG = 45 * 60_000;
+// Three wallets that have never synced take about 47 minutes on Preview.
+const SETUP = REMOTE ? 150 * 60_000 : LONG;
 const REWARD = 100n;
 const STAKE = 10n;
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
-// The slack the design proposes: a call has up to 15 minutes to land.
-const SLACK = 900n;
+// How long a call has to land. A real board uses 15 minutes; this is shorter
+// because a review window must be at least twice it, and W2 and W5 wait one out.
+const SLACK = 240n;
 // Short, so W5 can wait it out: approved or unreviewed work is collectable for
 // 5 minutes after its review-by.
 const COLLECT = 300n;
 const HOUR = 3600n;
 // W2's and W5's review window: long enough for the submit to land, short
 // enough to wait out.
-const SHORT_REVIEW = 120n;
+const SHORT_REVIEW = 480n;
 const TITLE = 'Write a migration guide for the latest SDK';
 const DETAILS = 'Cover every breaking change, with a before and after for each. Link the PR when done.';
 // W5, W1, W2 and W3 each escrow one reward.
@@ -222,13 +227,18 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     const token = await (deployContract as any)(tokenProv, { compiledContract: CompiledTestTokenContract });
     tokenAddress = token.deployTxData.public.contractAddress;
     color = tokenColor('bounty:test-token', tokenAddress);
-    const work = await (deployContract as any)(alice.prov, {
+    const work = await deployImmutable(alice.prov, {
       compiledContract: CompiledBountyReviewedWorkContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
       args: [color.bytes, MIN_REWARD, MIN_WINDOW, SLACK, COLLECT],
     });
     address = work.deployTxData.public.contractAddress;
+    await assertSafeBoard(alice.prov, CompiledBountyReviewedWorkContract, address, {
+      contract: new BountyReviewedWorkContract(bountyWitnesses),
+      ledger: bountyReviewedWorkLedger,
+      args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.slack, s.collectWindow],
+    }); // on chain, as deployed, and nobody can change it
     logger.info(`token ${tokenAddress}, reviewed-work contract ${address}`);
 
     // Alice funds the rewards. Bob brings a small coin of his own to collect
@@ -246,7 +256,7 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     }
     await waitForShieldedBalance(alice.wallet, color, (WORKS + 1n) * REWARD, { logger });
     await waitForShieldedBalance(bob.wallet, color, 2n * STAKE, { logger });
-  }, LONG);
+  }, SETUP);
 
   afterAll(async () => {
     for (const p of [alice, bob, charlie]) if (p) await p.wallet.stop().catch(() => undefined);
@@ -313,14 +323,21 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     expect((await query()).works.lookup(p.id).status).toEqual(Status.PAID);
   }, LONG);
 
-  it('W3: first to claim: a too-late window end is rejected; a claim is released and claimed by someone else', async () => {
+  it('W3: first to claim: a too-late window end is rejected; a claim given notice is reopened and claimed by someone else', async () => {
     const p = await post({ firstToClaim: true }, 'W3 postWork');
     await expect(call(charlie, 'W3 claim too late', 'claim', [p.id, nowSec() + HOUR + 600n])).rejects.toThrow(
       /Window end is too late/,
     );
     await call(charlie, 'W3 claim (charlie)', 'claim', [p.id, windowEnd(HOUR)]);
     await expect(call(bob, 'W3 second claim', 'claim', [p.id, windowEnd(HOUR)])).rejects.toThrow(/Not open/);
-    await call(alice, 'W3 release', 'release', [p.id]);
+    // Notice: Charlie keeps at least the slack to deliver, and two more minutes for this call to land.
+    const deliverBy = nowSec() + SLACK + 120n;
+    await call(alice, 'W3 release', 'release', [p.id, deliverBy]);
+    expect((await query()).works.lookup(p.id).status).toEqual(Status.ASSIGNED);
+    expect((await query()).notices.lookup(p.id)).toEqual(deliverBy);
+    await expect(call(bob, 'W3 early reopen', 'reopen', [p.id])).rejects.toThrow();
+    await sleepUntil(deliverBy + 30n);
+    await call(bob, 'W3 reopen', 'reopen', [p.id]);
     expect((await query()).works.lookup(p.id).status).toEqual(Status.OPEN);
     await call(bob, 'W3 claim (bob)', 'claim', [p.id, windowEnd(HOUR)]);
     const w = (await query()).works.lookup(p.id);
@@ -333,9 +350,9 @@ describe(`bounty_reviewed_work on ${config.networkId}`, () => {
     await expect(call(bob, 'W5 late collect', 'collect', [W5, freshCoin(color, 0n)])).rejects.toThrow(
       /Past the collect-by time/,
     );
-    await expect(call(bob, 'W5 refund by contributor', 'refund', [W5])).rejects.toThrow(/Only the poster can refund/);
+    await expect(call(bob, 'W5 refund by contributor', 'refund', [W5, freshCoin(color, 0n)])).rejects.toThrow(/Only the poster can refund/);
     const aliceBefore = await balance(alice);
-    await call(alice, 'W5 refund (poster)', 'refund', [W5]);
+    await call(alice, 'W5 refund (poster)', 'refund', [W5, freshCoin(color, 0n)]);
     expect((await waitForShieldedBalance(alice.wallet, color, aliceBefore + REWARD, { logger })) - aliceBefore).toEqual(REWARD);
     expect((await query()).works.lookup(W5).status).toEqual(Status.REFUNDED);
   }, LONG);

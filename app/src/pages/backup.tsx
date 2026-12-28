@@ -5,7 +5,7 @@ import { useWallet } from "@/hooks/use-wallet";
 import { errorMessage } from "@/lib/errors";
 import { TOKEN_ZK_ASSETS_PATH } from "@/midnight/private-bounties-api";
 import { useMidnightProviders } from "@/providers/midnight-providers";
-import { dateTime, short } from "~/lib/format";
+import { dateTime, networkName, short } from "~/lib/format";
 import {
   backupConflicts,
   backupFileName,
@@ -17,8 +17,8 @@ import {
   type Backup,
 } from "~/midnight/backup";
 import { href } from "~/router";
+import { useTx } from "~/tx";
 import { useSession } from "~/session";
-import { networkName } from "~/components/top-bar";
 import { Button, cx, Input, LinkButton, Panel } from "~/components/ui";
 
 export function BackupPage() {
@@ -28,7 +28,7 @@ export function BackupPage() {
   return (
     <div className="flex max-w-[720px] flex-col gap-10">
       <header className="flex flex-col gap-2">
-        <h1 className="m-0 text-3xl font-semibold tracking-tight">Keys and backup</h1>
+        <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Keys and backup</h1>
         <p className="m-0 text-muted">
           This browser holds the keys that read your answers, claim refunds and get you paid. They never leave it, and nobody can
           recover them for you, so keep a backup somewhere safe.
@@ -124,7 +124,9 @@ function MakeBackup() {
 function RestoreBackup() {
   const { networkId } = useWallet();
   const { providersFor } = useMidnightProviders();
-  const { deployment, work, templates, token } = useSession();
+  const { deployment, openBoard, token } = useSession();
+  // A running transaction uses the keys a restore would replace.
+  const running = useTx().entries.some((e) => e.state === "running");
   const [file, setFile] = useState<Backup | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [pass, setPass] = useState("");
@@ -148,19 +150,10 @@ function RestoreBackup() {
     }
   };
 
-  /** Points the board's slots at the backup's contracts and joins them again, which reads the restored keys. */
+  /** Joins the backup's contracts again, which reads the restored keys. */
   const rejoin = (b: Backup) => {
-    const slots = [
-      [work, b.board.work],
-      [templates.factor, b.board.factor],
-      [templates.signed, b.board.signed],
-    ] as const;
-    for (const [slot, a] of slots) {
-      if (a !== null && slot.address === a) slot.retry();
-      else slot.setAddress(a);
-    }
     if (b.token) token.remember(b.token);
-    void deployment.join(b.board.verified);
+    openBoard(b.board);
   };
 
   const restore = async (replace: boolean) => {
@@ -229,7 +222,7 @@ function RestoreBackup() {
               browser first.
             </span>
             <div className="flex flex-wrap gap-3">
-              <Button busy={busy} onClick={() => void restore(true)}>
+              <Button busy={busy} disabled={running} onClick={() => void restore(true)}>
                 Replace them
               </Button>
               <Button variant="ghost" disabled={busy} onClick={() => setConflicts(null)}>
@@ -239,7 +232,7 @@ function RestoreBackup() {
           </Panel>
         ) : (
           <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="lg" disabled={!file || !pass} busy={busy}>
+            <Button type="submit" size="lg" disabled={!file || !pass || running} title={running ? "Wait for the running transaction to finish" : undefined} busy={busy}>
               Restore
             </Button>
           </div>

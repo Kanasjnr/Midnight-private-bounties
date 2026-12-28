@@ -24,8 +24,11 @@ module deadline {
     assert(blockTimeLt((t + 900) as Uint<64>), "Post time is too old");
   }
 
-  // Passes when `deadline` is at least `window` seconds after `start`.
+  // Passes when `deadline` is at least `window` seconds after `start`, and at
+  // most two years: a deadline given in milliseconds would otherwise lock the
+  // reward for good (third audit, L2).
   export circuit assertWindow(start: Uint<64>, deadline: Uint<64>, window: Uint<64>): [] {
     assert(deadline >= (start + window) as Uint<64>, "Deadline is too soon");
+    assert(deadline <= (start + 63072000) as Uint<64>, "Deadline is too far away");
   }
 }

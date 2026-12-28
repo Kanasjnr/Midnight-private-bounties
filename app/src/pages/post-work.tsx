@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { DETAILS_MAX, parseAmount, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { amount, dateTime, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import { postWork, termsError } from "~/midnight/work-api";
@@ -22,7 +22,7 @@ export function PostStart() {
   return (
     <div className="flex flex-col gap-8">
       <header className="flex max-w-[640px] flex-col gap-2">
-        <h1 className="m-0 text-3xl font-semibold tracking-tight">Post a bounty</h1>
+        <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Post a bounty</h1>
         <p className="m-0 text-muted">Pick by who decides the work is done: you, or a proof.</p>
       </header>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">
@@ -36,7 +36,7 @@ export function PostStart() {
       </div>
       {!work.address && (
         <p className="m-0 text-sm text-muted">
-          This board has no reviewed-work contract yet. <a href={href({ name: "setup" })} className="text-link">Add one in setup</a>.
+          This board has no reviewed-work contract yet. <a href={href({ name: "settings" })} className="text-link">Add one in board settings</a>.
         </p>
       )}
     </div>
@@ -121,7 +121,7 @@ function PostWorkForm() {
           <span className="text-lg leading-snug font-semibold break-words">{shownTitle}</span>
           <Amount value={parsedReward !== null ? amount(parsedReward) : "–"} className="text-3xl" />
           <ul className="m-0 flex list-disc flex-col gap-1.5 pl-4.5 text-sm text-fg-2 marker:text-faint">
-            <li>{firstToClaim ? "Anyone can claim it; you can release a claim before they submit" : "You read applications and pick who works on it"}</li>
+            <li>{firstToClaim ? "Anyone can claim it; you can cut a claim short, with notice" : "You read applications and pick who works on it"}</li>
             <li>They have {days(deliver) ? span(days(deliver)!) : "–"} to deliver</li>
             <li>You have {days(review) ? span(days(review)!) : "–"} to review, or they're paid anyway</li>
             <li>{input.arbiter ? `An arbiter can overturn a rejection within ${days(appeal) ? span(days(appeal)!) : "–"}` : "No arbiter: a rejection reopens the work"}</li>
@@ -132,6 +132,10 @@ function PostWorkForm() {
           privLabel="Never public"
           priv="Who you are, who applied, who did the work, what they submitted, and where the reward goes"
         />
+        <p className="m-0 text-[13px] text-muted">
+          Applications and chat travel over public relays. They can't read them, but they see your IP address and can tell that your
+          bounties belong to the same person. Use Tor or a VPN if that matters.
+        </p>
       </aside>
 
       <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-6">
@@ -161,7 +165,7 @@ function PostWorkForm() {
               <Textarea id="details" rows={5} value={details} onChange={(e) => setDetails(e.target.value)} placeholder="What should be delivered, and how you'll judge it. The contributor submits a link." />
             </Field>
             <Field id="reward" label="Reward" aside={short ? <MintButton /> : undefined} hint={<span className="text-[13px] text-muted">{rewardBalance !== null ? `You hold ${amount(rewardBalance)} TEST. ` : ""}At least {amount(state.minReward)}. Locked in the contract until it's paid or comes back to you.</span>}>
-              <div className="flex h-10 items-center rounded-md border border-line-strong bg-page pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
+              <div className="flex h-11 items-center rounded-lg border border-line-strong bg-surface pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
                 <input id="reward" inputMode="numeric" value={reward} onChange={(e) => setReward(e.target.value)} className="h-full min-w-0 flex-1 border-0 bg-transparent px-3 tabular text-fg outline-none" />
                 <span className="text-sm text-muted">TEST</span>
               </div>
@@ -177,7 +181,7 @@ function PostWorkForm() {
               </div>
               <span className="text-[13px] text-muted">
                 {firstToClaim
-                  ? "For small, well-defined tasks. Anyone can claim it at once; if a claim goes nowhere, you can release it before they submit."
+                  ? "For small, well-defined tasks. Anyone can claim it at once; if a claim goes nowhere, you can cut it short, with notice."
                   : "Applications with a plan arrive on this bounty's page, where you can chat with each applicant and assign one of them."}
               </span>
             </fieldset>
@@ -214,7 +218,7 @@ function PostWorkForm() {
               </h1>
               <p className="m-0 text-muted">This goes on chain exactly as shown. The contract holds both of you to these terms.</p>
             </div>
-            <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] overflow-hidden rounded-[10px] border border-line text-sm">
+            <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] overflow-hidden rounded-lg border border-line text-sm">
               {(
                 [
                   ["Title", shownTitle],
@@ -255,7 +259,7 @@ function PostWorkForm() {
 function DaysField({ id, label, value, onChange, suffix = "days" }: { id: string; label: string; value: string; onChange: (v: string) => void; suffix?: string }) {
   return (
     <Field id={id} label={label}>
-      <div className="flex h-10 items-center rounded-md border border-line-strong bg-page pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
+      <div className="flex h-11 items-center rounded-lg border border-line-strong bg-surface pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
         <input id={id} inputMode="numeric" value={value} onChange={(e) => onChange(e.target.value)} className="h-full w-full min-w-0 border-0 bg-transparent px-3 tabular text-fg outline-none" />
         <span className="text-sm whitespace-nowrap text-muted">{suffix}</span>
       </div>

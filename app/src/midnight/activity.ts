@@ -4,8 +4,8 @@
 // the whole contract state after it. An action doesn't say which bounty it
 // touched, so each state is decoded and compared with the one before it.
 // Everything here is public: titles, rewards and statuses, never who acted.
-import { ContractState } from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { fromHex } from "@midnight-ntwrk/midnight-js-utils";
+import { ContractState } from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { fromHex } from "@midnightntwrk/midnight-js-utils";
 import { bountyViews } from "@/midnight/private-bounties-api";
 import { ledger as answerLedger } from "@/midnight/contract";
 import { workLedger, workViews } from "~/midnight/work-api";
@@ -19,6 +19,8 @@ export interface Snapshot {
   title: string;
   reward: bigint | null;
   status: number;
+  /** Notice given on a claim, which changes nothing else. */
+  notice: bigint | null;
 }
 
 /** One action on a contract, decoded: the state after it, as bounties by ID. */
@@ -56,7 +58,7 @@ const WORK_TEXT: Record<string, string> = {
   postWork: "New work",
   claim: "Claimed",
   assign: "Someone was assigned",
-  release: "Claim released",
+  release: "Notice given on a claim",
   submit: "Work delivered",
   approve: "Work approved",
   reject: "Work rejected",
@@ -74,7 +76,7 @@ export function snapshot(kind: FeedKind, address: string, data: ContractState["d
       : kind === "work"
         ? workViews(workLedger(data), address, null)
         : templateViews(kind, TEMPLATES[kind].ledger(data), address, null);
-  return new Map(views.map((v) => [v.idHex, { title: v.title, reward: v.reward, status: Number(v.status) }]));
+  return new Map(views.map((v) => [v.idHex, { title: v.title, reward: v.reward, status: Number(v.status), notice: "notice" in v ? v.notice : null }]));
 }
 
 /**
@@ -95,7 +97,7 @@ export function eventsFrom(steps: Step[]): ActivityEvent[] {
     const texts = s.kind === "work" ? WORK_TEXT : ANSWER_TEXT;
     for (const [id, b] of s.bounties) {
       const was = before.bounties.get(id);
-      if (was && was.status === b.status) continue;
+      if (was && was.status === b.status && was.notice === b.notice) continue;
       out.push({ ...base, key: `${s.hash}:${id}`, idHex: id, title: b.title, reward: b.reward, text: texts[s.circuit] ?? s.circuit });
     }
   });
@@ -167,7 +169,7 @@ const WORDS: Record<Role, Record<string, string>> = {
     refund: "You took the reward back",
     claim: "Someone claimed your work",
     assign: "You assigned it",
-    release: "You released the claim",
+    release: "You gave notice on the claim",
     approve: "You approved the work",
     reject: "You rejected the work",
     overturn: "The arbiter overturned your rejection",
@@ -177,7 +179,7 @@ const WORDS: Record<Role, Record<string, string>> = {
   worker: {
     claim: "You claimed it",
     assign: "You were assigned",
-    release: "Your claim was released",
+    release: "Your claim was cut short: deliver soon",
     submit: "You delivered the work",
     approve: "Your work was approved",
     reject: "Your work was rejected",

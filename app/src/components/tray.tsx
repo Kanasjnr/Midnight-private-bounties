@@ -16,10 +16,14 @@ function phaseText(phase: TxPhase, wallet: boolean): string {
       return wallet ? "the wallet is making the proof" : "making the proof on your machine";
     case "wallet":
       return "approve it in your wallet";
+    case "settling":
+      return "your wallet is finishing the last transaction; this goes on by itself";
     case "sending":
       return "sending to the network";
     case "confirming":
       return "waiting for a block";
+    case "waiting":
+      return "committed to your answer; submitting it in a few minutes";
   }
 }
 
@@ -94,7 +98,7 @@ export function Tray() {
 }
 
 function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss: () => void }) {
-  const step = PHASES.indexOf(e.phase);
+  const step = e.phase === "waiting" ? PHASES.length : PHASES.indexOf(e.phase === "settling" ? "wallet" : e.phase);
   return (
     <li className="flex flex-col gap-2 border-b border-line-soft px-4 py-3 last:border-b-0">
       <div className="flex items-start gap-3">
@@ -118,14 +122,15 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
             ))}
           </span>
           <span className="text-[13px] text-muted" role="status">
-            Step {step + 1} of {PHASES.length} · {phaseText(e.phase, wallet)}
+            {e.phase === "waiting" ? "" : `Step ${step + 1} of ${PHASES.length} · `}
+            {phaseText(e.phase, wallet)}
           </span>
         </>
       )}
       {e.state === "failed" && (
         <>
           <p className="m-0 text-[13px] break-words text-bad">{e.error}</p>
-          <p className="m-0 text-[13px] text-muted">{failedNote(e.phase)}</p>
+          <p className="m-0 text-[13px] text-muted">{failedNote(e.phase, e.label)}</p>
           {e.retry && (
             <div>
               <Button size="sm" variant="ghost" onClick={e.retry}>
@@ -145,9 +150,10 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
 }
 
 /** Whether anything could have been spent, from how far the call got. */
-function failedNote(phase: TxPhase): string {
+function failedNote(phase: TxPhase, label: string): string {
   if (phase === "confirming") return "It was sent, but the page couldn't see it land. Check the board before retrying.";
   if (phase === "sending") return "It may or may not have been sent. Check the board before retrying.";
+  if (label === "Submitting answer") return "Your answer wasn't sent. If your commitment went in, a retry uses it again.";
   return "Nothing was sent, so nothing was spent.";
 }
 

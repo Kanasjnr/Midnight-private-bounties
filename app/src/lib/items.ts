@@ -2,7 +2,7 @@
 // (the preimage template) or reviewed work. The board's filters, totals and
 // table work on these.
 import { Status, type BountyView } from "@/midnight/private-bounties-api";
-import { WorkStatus, windowEnd, workActionError, type WorkLedger, type WorkView } from "~/midnight/work-api";
+import { WorkStatus, windowEnd, endsAt, workActionError, type WorkLedger, type WorkView } from "~/midnight/work-api";
 import { TEMPLATES, type TemplateView } from "~/midnight/verified-api";
 import { statusOf, type Tone } from "~/lib/board";
 import { cleanDetails, cleanTitle } from "~/lib/sanitize";
@@ -111,7 +111,7 @@ export function workStatus(w: WorkView, now: bigint): { label: string; tone: Ton
       if (windowEnd(w.terms.deliveryWindow, now) > w.terms.deadline) return { label: "Claims closed", tone: "muted" };
       return w.terms.firstToClaim ? { label: "Open, first to claim", tone: "open" } : { label: "Taking applications", tone: "open" };
     case WorkStatus.ASSIGNED:
-      return now < w.until ? { label: w.assignedToMe ? "Yours to deliver" : "Assigned", tone: "private" } : { label: "Overdue", tone: "warn" };
+      return now < endsAt(w) ? { label: w.assignedToMe ? "Yours to deliver" : "Assigned", tone: "private" } : { label: "Overdue", tone: "warn" };
     case WorkStatus.SUBMITTED:
       return now < w.until ? { label: "In review", tone: "warn" } : { label: w.assignedToMe ? "Ready to collect" : "Review time over", tone: "ok" };
     case WorkStatus.APPROVED:
@@ -148,7 +148,7 @@ export function workItem(w: WorkView, state: WorkLedger, address: string, now: b
     w.status === WorkStatus.OPEN
       ? { to: w.terms.deadline, before: "Ends in", after: "Ended" }
       : w.status === WorkStatus.ASSIGNED
-        ? { to: w.until, before: "Due in", after: "Was due" }
+        ? { to: endsAt(w), before: "Due in", after: "Was due" }
         : w.status === WorkStatus.SUBMITTED
           ? { to: w.until, before: "Review ends in", after: "Review ended" }
           : w.status === WorkStatus.REJECTED

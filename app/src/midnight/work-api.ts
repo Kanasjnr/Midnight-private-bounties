@@ -5,19 +5,18 @@
 // (contract/keys.ts), and the submission written to private state just
 // before `submit` and cleared right after.
 import {
-  deployContract,
   findDeployedContract,
   type FoundContract,
-} from "@midnight-ntwrk/midnight-js-contracts";
-import { CompiledContract } from "@midnight-ntwrk/midnight-js-protocol/v9/compact-js";
+} from "@midnightntwrk/midnight-js-contracts";
+import { CompiledContract } from "@midnightntwrk/midnight-js-protocol/v9/compact-js";
 import {
   CompactTypeBytes,
   CompactTypeVector,
   encodeContractAddress,
   persistentHash,
   type ContractAddress,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import {
   Contract,
@@ -28,6 +27,7 @@ import {
   type Terms,
   type Work,
 } from "../../../contract/managed/bounty_reviewed_work/contract/index.js";
+import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, randomScalar, witnesses } from "../../../contract/witnesses.js";
 import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/contract";
@@ -39,6 +39,7 @@ import {
   listingError,
   MIN_REWARD,
   MIN_WINDOW,
+  MAX_OPEN,
   newPrivateState,
   posterPseudonym,
   postTime,
@@ -73,7 +74,7 @@ export async function deployWork(
   providers: WorkProviders,
   colorBytes: Uint8Array,
 ): Promise<{ contract: WorkContract; address: ContractAddress }> {
-  const deployed = await deployContract(providers, {
+  const deployed = await deployImmutable(providers, {
     compiledContract: CompiledWorkContract,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
@@ -82,8 +83,15 @@ export async function deployWork(
   return { contract: deployed as unknown as WorkContract, address: deployed.deployTxData.public.contractAddress };
 }
 
+const TEMPLATE: Template<Ledger> = {
+  contract: new Contract(witnesses),
+  ledger,
+  args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.slack, s.collectWindow],
+};
+
 /** Join by address, reusing this browser's private state for it when there is one (as joinPrivateBounties does). */
 export async function joinWork(providers: WorkProviders, address: ContractAddress): Promise<WorkContract> {
+  await assertSafeBoard(providers, CompiledWorkContract, address, TEMPLATE);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   const found = await findDeployedContract(providers, {
     compiledContract: CompiledWorkContract,
@@ -135,6 +143,8 @@ export interface WorkView {
   terms: Terms;
   /** ASSIGNED: deliver by; SUBMITTED and APPROVED: review by; REJECTED: appeal by. */
   until: bigint;
+  /** ASSIGNED, after the poster gave notice: when anyone can reopen it. Until someone does, the contributor can still deliver. */
+  notice: bigint | null;
   reward: bigint | null;
   postedAt: bigint | null;
   /** Posted from this browser's identity secret. */
@@ -158,6 +168,7 @@ export function workViews(state: Ledger, address: ContractAddress, ps: PrivateBo
       status: w.status,
       terms: w.terms,
       until: w.until,
+      notice: w.status === Status.ASSIGNED && state.notices.member(id) ? state.notices.lookup(id) : null,
       reward: listing?.reward ?? null,
       postedAt: listing?.postedAt ?? null,
       mine: ps !== null && same(posterPseudonym(address, id, ps.sk), w.poster),
@@ -167,6 +178,9 @@ export function workViews(state: Ledger, address: ContractAddress, ps: PrivateBo
   }
   return rows;
 }
+
+/** When the current window closes, counting any notice. */
+export const endsAt = (v: Pick<WorkView, "until" | "notice">): bigint => v.notice ?? v.until;
 
 export type WorkAction = "claim" | "assign" | "release" | "submit" | "approve" | "reject" | "overturn" | "reopen" | "collect" | "refund";
 
@@ -193,14 +207,17 @@ export function workActionError(action: WorkAction, state: Ledger, v: WorkView, 
     case "release":
       if (!t.firstToClaim) return "Only first-to-claim work can be released";
       if (!v.mine) return "Only the poster can release";
-      return v.status === Status.ASSIGNED ? null : "Nothing to release";
+      if (v.status !== Status.ASSIGNED) return "Nothing to release";
+      if (v.notice !== null) return "You already gave notice";
+      return noticeEnd(state, now) < v.until ? null : "The claim ends by then anyway";
     case "submit":
       if (v.status !== Status.ASSIGNED) return "Not assigned";
       if (!v.assignedToMe) return "Only the assigned contributor can submit";
       return now < v.until ? null : "The delivery window has passed";
     case "approve":
       if (!v.mine) return "Only the poster can approve";
-      return v.status === Status.SUBMITTED ? null : "Nothing to approve";
+      if (v.status !== Status.SUBMITTED) return "Nothing to approve";
+      return now < v.until ? null : "The review window has passed, so they can already collect";
     case "reject":
       if (!v.mine) return "Only the poster can reject";
       if (v.status !== Status.SUBMITTED) return "Nothing to reject";
@@ -211,7 +228,7 @@ export function workActionError(action: WorkAction, state: Ledger, v: WorkView, 
       return now < v.until ? null : "The appeal window has passed";
     case "reopen":
       if (v.status !== Status.ASSIGNED && v.status !== Status.REJECTED) return "Nothing to reopen";
-      return now >= v.until ? null : "Its window hasn't run out";
+      return now >= endsAt(v) ? null : "Its window hasn't run out";
     case "collect":
       if (!v.assignedToMe) return "Only the contributor can collect";
       if (!(v.status === Status.APPROVED || (v.status === Status.SUBMITTED && now >= v.until))) return "Not approved, and the review window is still open";
@@ -225,6 +242,9 @@ export function workActionError(action: WorkAction, state: Ledger, v: WorkView, 
     }
   }
 }
+
+/** When a claim released now ends: the notice the contract insists on, plus five minutes for the call to land. */
+export const noticeEnd = (state: Pick<Ledger, "slack">, now: bigint): bigint => now + state.slack + 300n;
 
 // ---- posting ----
 
@@ -250,8 +270,10 @@ export function termsError(state: Ledger, w: NewWork, now: bigint): string | nul
   const postedAt = w.postedAt ?? postTime(Number(now) * 1000);
   if (w.deadline <= now) return "The deadline has to be in the future";
   if (w.deadline < postedAt + state.minWindow) return "Deadline is too soon";
-  if (w.deliveryWindow <= 0n || w.reviewWindow <= 0n) return "Windows must be positive";
-  if (w.arbiter && w.appealWindow <= 0n) return "An arbiter needs an appeal window";
+  if (w.deadline > postedAt + MAX_OPEN) return "Deadline is too far away";
+  const shortest = 2n * state.slack;
+  if (w.deliveryWindow < shortest || w.reviewWindow < shortest) return "Window is too short";
+  if (w.arbiter && w.appealWindow < shortest) return "Appeal window is too short";
   if ([w.deliveryWindow, w.reviewWindow, w.appealWindow].some((x) => x > MAX_WINDOW)) return "Windows can be a year at most";
   if (windowEnd(w.deliveryWindow, now) > w.deadline) return "The delivery window doesn't fit before the deadline";
   if (w.reward <= 0n) return "Reward has no value";
@@ -291,7 +313,8 @@ export async function postWork(contract: WorkContract, providers: WorkProviders,
 export const claim = (c: WorkContract, v: WorkView, now: bigint) => c.callTx.claim(v.id, windowEnd(v.terms.deliveryWindow, now));
 export const assign = (c: WorkContract, v: WorkView, pseudonym: Uint8Array, now: bigint) =>
   c.callTx.assign(v.id, pseudonym, windowEnd(v.terms.deliveryWindow, now));
-export const release = (c: WorkContract, v: WorkView) => c.callTx.release(v.id);
+/** Cuts a claim short, leaving the contributor the contract's minimum notice to deliver. */
+export const release = (c: WorkContract, v: WorkView, state: Ledger, now: bigint) => c.callTx.release(v.id, noticeEnd(state, now));
 export const approve = (c: WorkContract, v: WorkView) => c.callTx.approve(v.id);
 /** With an arbiter, the appeal window starts now; without one, the work reopens and the argument is unused. */
 export const reject = (c: WorkContract, v: WorkView, now: bigint) =>
@@ -300,7 +323,7 @@ export const overturn = (c: WorkContract, v: WorkView) => c.callTx.overturn(v.id
 export const reopen = (c: WorkContract, v: WorkView) => c.callTx.reopen(v.id);
 /** The contributor's coin is worth zero: they need no reward tokens, only DUST. */
 export const collect = (c: WorkContract, v: WorkView, colorHex: string) => c.callTx.collect(v.id, freshCoin(colorHex, 0n));
-export const refundWork = (c: WorkContract, v: WorkView) => c.callTx.refund(v.id);
+export const refundWork = (c: WorkContract, v: WorkView, colorHex: string) => c.callTx.refund(v.id, freshCoin(colorHex, 0n));
 
 /** Submit a link (up to 124 bytes), encrypted to the poster. The review window starts now. */
 export async function submitWork(contract: WorkContract, providers: WorkProviders, address: ContractAddress, v: WorkView, link: string, now: bigint) {

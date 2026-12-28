@@ -12,8 +12,8 @@ import {
   sampleContractAddress,
   type CircuitContext,
   type CircuitResults,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { Contract, ledger, pureCircuits } from "../../../contract/managed/bounty_reviewed_work/contract/index.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { witnesses } from "../../../contract/witnesses.js";
@@ -23,6 +23,7 @@ import {
   contributorPseudonym,
   checkedPosterKey,
   makeApplication,
+  noticeEnd,
   openApplication,
   readSubmission,
   windowEnd,
@@ -50,8 +51,10 @@ const LINK = "https://github.com/example/repo/pull/42";
 
 const contract = new Contract(witnesses);
 const c = contract.impureCircuits;
-const nowSec = (): bigint => BigInt(Math.floor(Date.now() / 1000));
-const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
+// Block time and the app's clock, which tests move forward instead of waiting.
+let skew = 0n;
+const nowSec = (): bigint => BigInt(Math.floor(Date.now() / 1000)) + skew;
+const sleep = async (seconds: number) => void (skew += BigInt(Math.max(0, seconds)));
 
 // Ledger 9: the constructor and the circuits are async, hence create() and the awaits.
 class Board {
@@ -72,7 +75,7 @@ class Board {
       coinPublicKeyOrZswapState: pk,
       contractState: this.data,
       privateState: ps,
-      ...(time === undefined ? {} : { time: Number(time) }),
+      time: Number(time ?? nowSec()),
     });
   }
   async call<R>(circuitId: string, pk: string, ps: PS, fn: (ctx: CircuitContext<PS>) => Promise<CircuitResults<PS, R>>): Promise<CircuitResults<PS, R>> {
@@ -135,7 +138,7 @@ function runAction(action: WorkAction, v: WorkView, extra: { pseudonym?: Uint8Ar
       case "assign":
         return c.assign(ctx, v.id, extra.pseudonym ?? new Uint8Array(32), windowEnd(v.terms.deliveryWindow, now));
       case "release":
-        return c.release(ctx, v.id);
+        return c.release(ctx, v.id, noticeEnd({ slack: SLACK }, now));
       case "submit":
         return c.submit(ctx, v.id, windowEnd(v.terms.reviewWindow, now));
       case "approve":
@@ -149,7 +152,7 @@ function runAction(action: WorkAction, v: WorkView, extra: { pseudonym?: Uint8Ar
       case "collect":
         return c.collect(ctx, v.id, freshCoin(COLOR.hex, 0n));
       case "refund":
-        return c.refund(ctx, v.id);
+        return c.refund(ctx, v.id, freshCoin(COLOR.hex, 0n));
     }
   };
 }
@@ -246,17 +249,23 @@ describe("reviewed work, against the compiled contract", { timeout: 120_000 }, (
   });
 
   it("first to claim: claim, release, and a window that runs out", async () => {
-    const f = await setup(3n);
-    // A delivery window of 62 s puts the app's window end two seconds out.
-    const id = await post(f, { firstToClaim: true, deliveryWindow: 62n, reviewWindow: 62n });
+    const f = await setup();
+    const id = await post(f, { firstToClaim: true });
     await expectMirrors(f, id);
     await f.board.call("claim", CONTRIB_PK, f.contributor, runAction("claim", view(f, id, f.contributor)));
     await expectMirrors(f, id);
     await f.board.call("release", POSTER_PK, f.poster, runAction("release", view(f, id, f.poster)));
-    expect(f.board.ledger.works.lookup(id).status).toEqual(WorkStatus.OPEN);
+    // Notice, not an instant release: they can still deliver until it runs out.
+    expect(f.board.ledger.works.lookup(id).status).toEqual(WorkStatus.ASSIGNED);
+    const until = view(f, id, f.contributor).notice!;
+    expect(until - nowSec()).toBeGreaterThanOrEqual(SLACK);
+    await expectMirrors(f, id);
+    await sleep(Number(until - nowSec()));
+    await expectMirrors(f, id);
+    await f.board.call("reopen", OTHER_PK, f.other, runAction("reopen", view(f, id, f.other)));
     await f.board.call("claim", OTHER_PK, f.other, runAction("claim", view(f, id, f.other)));
     expect(view(f, id, f.other).assignedToMe).toBe(true);
-    await sleep(3);
+    await sleep(3_600);
     // Overdue: anyone can reopen.
     await expectMirrors(f, id);
     expect(workActionError("reopen", f.board.ledger, view(f, id, f.contributor), nowSec())).toBeNull();
@@ -264,7 +273,7 @@ describe("reviewed work, against the compiled contract", { timeout: 120_000 }, (
 
   it("silence pays, then the collect-by time hands the reward back to the poster", async () => {
     const f = await setup(10n);
-    const id = await post(f, { reviewWindow: 62n });
+    const id = await post(f, { reviewWindow: 1_800n });
     const pseudonym = contributorPseudonym(ADDRESS, id, f.contributor.sk);
     await f.board.call("assign", POSTER_PK, f.poster, runAction("assign", view(f, id, f.poster), { pseudonym }));
     const withLink = { ...f.contributor, answer: encodeAnswer(LINK) };

@@ -10,7 +10,7 @@ import {
   createConstructorContext,
   sampleContractAddress,
   type CircuitContext,
-} from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
+} from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import * as Signed from "../../../contract/managed/bounty_signed_record/contract/index.js";
 import { posterKeyFor } from "../../../contract/keys.js";
@@ -33,8 +33,7 @@ import {
   type Template,
   type TemplateLedger,
 } from "~/midnight/verified-api";
-import { parseBoardCode } from "~/pages/setup";
-import { boardCode } from "~/pages/board";
+import { boardCode, parseBoardCode, parseInvite } from "~/lib/board-code";
 
 type PS = PrivateBountiesPrivateState;
 const POSTER_PK = "b0".repeat(32);
@@ -48,18 +47,20 @@ const nowSec = (): bigint => BigInt(Math.floor(Date.now() / 1000));
 type Run = (ctx: CircuitContext<PS>) => Promise<{ context: { callContext: { currentQueryContext: { state: unknown } } } }>;
 class Board {
   data!: unknown;
+  /** Block time later calls see, in seconds; undefined follows the clock. */
+  time: bigint | undefined;
   private constructor(private readonly t: Template) {}
   static async create(t: Template, poster: PS): Promise<Board> {
     const b = new Board(t);
     const c = t === "factor" ? new Factor.Contract(witnesses) : new Signed.Contract(witnesses);
-    b.data = (await c.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, 1n, 0n)).currentContractState.data;
+    b.data = (await c.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, 1n, 0n, ...((t === "factor" ? [60n] : []) as [bigint]))).currentContractState.data;
     return b;
   }
   get ledger(): TemplateLedger {
     return this.t === "factor" ? Factor.ledger(this.data as never) : Signed.ledger(this.data as never);
   }
   private ctx(circuitId: string, pk: string, ps: PS): CircuitContext<PS> {
-    return createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: this.data as never, privateState: ps });
+    return createCircuitContext({ circuitId, contractAddress: ADDRESS, coinPublicKeyOrZswapState: pk, contractState: this.data as never, privateState: ps, ...(this.time === undefined ? {} : { time: Number(this.time) }) });
   }
   async call(circuitId: string, pk: string, ps: PS, fn: Run): Promise<void> {
     const res = await fn(this.ctx(circuitId, pk, ps));
@@ -91,8 +92,14 @@ async function posted(t: Template, args: (salt: Uint8Array, key: bigint) => Run)
 
 async function submitAs(board: Board, t: Template, id: Uint8Array, answer: bigint[], signature: SchnorrSignature = NO_SIGNATURE) {
   const ps = { ...newPrivateState(), answer, signature };
+  const usableAt = nowSec() + 65n;
+  board.time = undefined;
+  if (t === "factor") {
+    await board.call("commit", SOLVER_PK, ps, (ctx) => factorCircuits.commit(ctx, Factor.pureCircuits.commitmentFor(id, ps.sk, answer), usableAt));
+    board.time = usableAt;
+  }
   const fn = (ctx: CircuitContext<PS>) =>
-    t === "factor" ? factorCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n)) : signedCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n));
+    t === "factor" ? factorCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n), usableAt) : signedCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n));
   return { error: await board.errorOf("submit", SOLVER_PK, ps, fn), run: () => board.call("submit", SOLVER_PK, ps, fn) };
 }
 
@@ -114,6 +121,14 @@ describe("factor, against the compiled contract", { timeout: 120_000 }, () => {
     await (await submitAs(board, "factor", id, factorAnswer("2147483647", "2147483629"))).run();
     const solved = templateViews("factor", board.ledger, ADDRESS, poster).find((x) => x.idHex === v.idHex)!;
     expect(await readTemplateAnswer(board.ledger, ADDRESS, solved, poster.posterSeed!)).toEqual([2147483629n, 2147483647n, 0n, 0n]);
+  });
+});
+
+describe("record type names", () => {
+  it("doesn't show a name with hidden characters as the type it imitates", () => {
+    expect(schemaName(schemaTag("Age attestation v1"))).toBe("Age attestation v1");
+    expect(schemaName(schemaTag("Age attestation v1\u200b"))).toBeNull();
+    expect(schemaName(0n)).toBeNull();
   });
 });
 
@@ -167,5 +182,15 @@ describe("board codes", () => {
     expect(parseBoardCode(`${a}.zz`)).toBeNull();
     expect(parseBoardCode(`${a}.${b}.${b}.${b}.${b}`)).toBeNull();
     expect(parseBoardCode("")).toBeNull();
+  });
+
+  it("takes a whole invite link or a bare code, and says when it's for another network", () => {
+    const [v, w] = ["ab".repeat(32), "cd".repeat(32)];
+    const code = { verified: v, work: w, factor: null, signed: null };
+    expect(parseInvite(` https://bounties.example/app/#/board/preview/${v}.${w} `, "preview")).toEqual({ code });
+    expect(parseInvite(`${v}.${w}`, "preprod")).toEqual({ code });
+    expect(parseInvite(`https://bounties.example/#/board/preprod/${v}`, "preview")).toEqual({ error: "That invite is for Preprod, and your wallet is on Preview." });
+    expect(parseInvite("https://bounties.example/#/board/preview/zz", "preview")).toHaveProperty("error");
+    expect(parseInvite("hello", "preview")).toHaveProperty("error");
   });
 });

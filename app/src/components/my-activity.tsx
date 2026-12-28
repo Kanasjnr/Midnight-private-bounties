@@ -6,18 +6,20 @@
 //     messages from the other side of its chats.
 // One store per set of inputs. Shown by the bell in the top bar.
 import { useMemo, useState } from "react";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { Bell } from "lucide-react";
 import { useWallet } from "@/hooks/use-wallet";
 import { useLocalSet, useLocalValue } from "~/hooks/use-local-value";
+import { storage } from "@/lib/storage";
 import { cleanTitle } from "~/lib/sanitize";
 import { constantStore, externalStore, useStore, type Store } from "~/lib/store";
 import { boardActivity, wording, type FeedKind, type Role } from "~/midnight/activity";
 import { contactKey, inboxTag, openChannel } from "~/midnight/chat";
 import { publicIndexerUrl } from "~/midnight/read-only";
-import { checkedPosterKey, type WorkView } from "~/midnight/work-api";
+import { checkedPosterKey, WorkStatus as Status, type WorkView } from "~/midnight/work-api";
 import { href } from "~/router";
 import { useSession } from "~/session";
-import { inboxStore, threadStore, type Inbound } from "~/components/chat";
+import { contactPin, inboxStore, threadStore, whoIs, type Inbound } from "~/components/chat";
 import { cx } from "~/components/ui";
 
 export interface Personal {
@@ -99,11 +101,17 @@ function personalStore(i: Inputs): Store<Personal[] | null> {
           const [tag, b] = await Promise.all([inboxTag(w.address, v.id), checkedPosterKey(w.state, w.address, v.id, w.ps.posterSeed!).catch(() => null)]);
           if (!live || b === null) return;
           const title = cleanTitle(v.title) || "Untitled";
+          // Skip anyone posing as the assigned contributor, as the work page does.
+          const assigned = v.status !== Status.OPEN ? toHex(w.state.works.lookup(v.id).contributor) : null;
+          const real = (apps: Inbound[]) => {
+            const pin = storage.get(contactPin(w.address, v.idHex));
+            return apps.filter((a) => whoIs(a, apps, assigned, pin) !== "impostor");
+          };
           watch<Inbound[]>(
             `inbox:${tag}`,
             inboxStore(tag, w.state, w.address, v, w.ps.posterSeed!),
             (apps) =>
-              apps.map((a) => ({
+              real(apps).map((a) => ({
                 key: `app:${tag}:${a.pseudonym.join(",")}:${a.at}`,
                 at: a.at,
                 text: v.terms.firstToClaim ? "The claimer introduced themselves" : `New application from ${cleanTitle(a.name) || "someone"}`,
@@ -112,7 +120,7 @@ function personalStore(i: Inputs): Store<Personal[] | null> {
                 private: true,
               })),
             (apps) => {
-              for (const a of apps) {
+              for (const a of real(apps)) {
                 void openChannel(b, a.contact, v.id).then((ch) => {
                   if (!live) return;
                   const who = cleanTitle(a.name) || (v.terms.firstToClaim ? "the claimer" : "an applicant");
@@ -176,7 +184,7 @@ export function useMyActivity(): { events: Personal[] | null; unread: number; se
     connectedApi ? "w" : "-",
     contracts.map((c) => c.address).join("."),
     [...roles].map(([id, r]) => `${id}:${r}`).sort().join(","),
-    posterWork.map((v) => v.idHex).join(","),
+    posterWork.map((v) => `${v.idHex}:${v.status}`).join(","), // whose messages count depends on who is assigned
     workerWork.map((v) => v.idHex).join(","),
     work.state && work.ps ? "k" : "-",
   ].join("|");
@@ -235,7 +243,7 @@ export function Notifications() {
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={toggle}
-        className={cx("relative inline-flex size-8 items-center justify-center rounded-md border border-line-strong text-muted transition-colors hover:border-line-hover hover:bg-raised hover:text-fg", open && "bg-raised text-fg")}
+        className={cx("relative inline-flex size-9 items-center justify-center rounded-full border border-line-strong text-muted transition-colors hover:border-line-hover hover:bg-raised hover:text-fg", open && "bg-raised text-fg")}
       >
         <Bell aria-hidden="true" className="size-4" />
         {unread > 0 && (
@@ -249,7 +257,7 @@ export function Notifications() {
         <div aria-hidden="true" className="fixed inset-0 z-10" onClick={close} />
       )}
       {open && (
-        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-20 mt-2 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[10px] border border-line bg-surface shadow-pop">
+        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-20 mt-2 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-pop">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <span className="text-sm font-medium">Notifications</span>
             <span className="text-xs text-faint">Only you can see these</span>

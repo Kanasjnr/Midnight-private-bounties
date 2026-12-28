@@ -1,6 +1,7 @@
 // A factor or signed-record bounty. The page around the answer is the same as
 // the preimage one; what differs is the answer (two factors, or a signed
 // record file) and what the poster reads back.
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { useState, type ReactNode } from "react";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { Status } from "@/midnight/private-bounties-api";
@@ -23,6 +24,8 @@ import {
   type TemplateView,
 } from "~/midnight/verified-api";
 import { href } from "~/router";
+import { useTx } from "~/tx";
+import { OtherToken } from "~/components/other-token";
 import { useSession, type TemplateSession } from "~/session";
 import { Countdown } from "~/components/countdown";
 import { Amount, Button, Chip, CopyButton, cx, Dot, Facts, Field, Input, Panel, StatusText, Visibility, Prose } from "~/components/ui";
@@ -55,6 +58,7 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
               <p className="m-0 text-[13px] text-warn">This listing had hidden characters (text direction or zero-width marks), removed here.</p>
             )}
           </header>
+          {slot.state && <OtherToken color={slot.state.rewardColor} />}
           <Panel tone="navy" className="flex flex-col gap-2 px-5 py-4">
             <span className="text-[13px] font-medium text-muted">What the proof checks</span>
             {v.template === "factor" ? (
@@ -115,8 +119,9 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
 }
 
 function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
-  const { now, run, deployment, colorHex, solvedHere } = useSession();
+  const { now, run, deployment, solvedHere } = useSession();
   const { proving } = useMidnightProviders();
+  const tx = useTx();
   const [p, setP] = useState("");
   const [q, setQ] = useState("");
   const [file, setFile] = useState<SignedRecord | null>(null);
@@ -156,9 +161,10 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
   };
 
   const submit = async () => {
+    const colorHex = slot.state && toHex(slot.state.rewardColor);
     if (!slot.contract || !slot.providers || !slot.address || !colorHex || !answer) return;
     const a = answer;
-    const ok = await run("Submitting answer", title, () => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, colorHex), {
+    const ok = await run("Submitting answer", title, () => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, colorHex, () => tx.report("waiting")), {
       href: () => href({ name: "bounty", address: slot.address!, id: v.idHex }),
     });
     if (ok) solvedHere.add(v.idHex);
@@ -207,6 +213,7 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
       <p className="m-0 text-sm text-faint">
         Only the poster will be able to read it. Everyone else sees ciphertext, and nothing links it to you. Ends in{" "}
         {span(v.deadline - now)}; a submit can take a few minutes to land.
+        {v.template === "factor" && " It takes two approvals in your wallet, a few minutes apart: you commit to your answer first, so the poster can't read it on its way in and claim the reward. Keep this tab open."}
       </p>
     </section>
     </WalletGate>
@@ -295,9 +302,9 @@ function PosterSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
       <div>
         <Button
           size="lg"
-          disabled={refundErr !== null || deployment.busy !== null || !slot.contract}
+          disabled={refundErr !== null || deployment.busy !== null || !slot.contract || !slot.state}
           busy={deployment.busy === "Claiming refund"}
-          onClick={() => void run("Claiming refund", title, () => refundTemplate(slot.contract!, v))}
+          onClick={() => void run("Claiming refund", title, () => refundTemplate(slot.contract!, v, toHex(slot.state!.rewardColor)))}
         >
           Refund {v.reward !== null ? `${amount(v.reward)} TEST` : ""}
         </Button>

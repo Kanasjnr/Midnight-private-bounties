@@ -10,13 +10,15 @@
 // Record types are an app convention: a type's name, as UTF-8, is the
 // record's first element, and each type names its three fields. The contract
 // only compares the first element with the bounty's.
-import { deployContract, findDeployedContract, type FoundContract } from "@midnight-ntwrk/midnight-js-contracts";
-import { CompiledContract } from "@midnight-ntwrk/midnight-js-protocol/v9/compact-js";
-import type { ContractAddress } from "@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime";
-import { toHex } from "@midnight-ntwrk/midnight-js-utils";
+import { findDeployedContract, type FoundContract } from "@midnightntwrk/midnight-js-contracts";
+import { CompiledContract } from "@midnightntwrk/midnight-js-protocol/v9/compact-js";
+import type { ContractAddress } from "@midnightntwrk/midnight-js-protocol/v9/compact-runtime";
+import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { map, type Observable } from "rxjs";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import * as Signed from "../../../contract/managed/bounty_signed_record/contract/index.js";
+import { assertSafeBoard, deployImmutable, type Template as BoardTemplate } from "../../../contract/deploy.js";
+import { cleanTitle } from "~/lib/sanitize";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { signRecord } from "../../../contract/signing.js";
 import { NO_ANSWER, NO_SIGNATURE, randomScalar, witnesses, type SchnorrSignature } from "../../../contract/witnesses.js";
@@ -27,6 +29,11 @@ import {
   listingError,
   MIN_REWARD,
   MIN_WINDOW,
+  MAX_OPEN,
+  COMMIT_DELAY,
+  assertCommitDelay,
+  assertTimeToSubmit,
+  commitTo,
   newPrivateState,
   posterPseudonym,
   postTime,
@@ -51,6 +58,11 @@ export const TEMPLATES = {
       CompiledContract.withCompiledFileAssets("managed/bounty_factor"),
     ),
     ledger: Factor.ledger,
+    board: {
+      contract: new Factor.Contract(witnesses),
+      ledger: Factor.ledger,
+      args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+    } satisfies BoardTemplate<Factor.Ledger>,
   },
   signed: {
     name: "Signed record",
@@ -60,21 +72,28 @@ export const TEMPLATES = {
       CompiledContract.withCompiledFileAssets("managed/bounty_signed_record"),
     ),
     ledger: Signed.ledger,
+    board: {
+      contract: new Signed.Contract(witnesses),
+      ledger: Signed.ledger,
+      args: (s) => [s.rewardColor, s.minReward, s.minWindow],
+    } satisfies BoardTemplate<Signed.Ledger>,
   },
 } as const;
 
 export async function deployTemplate(t: Template, providers: TemplateProviders, colorBytes: Uint8Array) {
-  const deployed = await deployContract(providers as never, {
+  const deployed = await deployImmutable(providers, {
     compiledContract: TEMPLATES[t].compiled as never,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
-    args: [colorBytes, MIN_REWARD, MIN_WINDOW],
-  } as never);
+    args: [colorBytes, MIN_REWARD, MIN_WINDOW, ...(t === "factor" ? [COMMIT_DELAY] : [])],
+  });
   return { contract: deployed as unknown as TemplateContract, address: (deployed as { deployTxData: { public: { contractAddress: string } } }).deployTxData.public.contractAddress };
 }
 
 /** Join by address, reusing this browser's private state for it when there is one. */
 export async function joinTemplate(t: Template, providers: TemplateProviders, address: ContractAddress): Promise<TemplateContract> {
+  if (t === "factor") assertCommitDelay(await assertSafeBoard(providers, TEMPLATES.factor.compiled, address, TEMPLATES.factor.board));
+  else await assertSafeBoard(providers, TEMPLATES.signed.compiled, address, TEMPLATES.signed.board);
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   const found = await findDeployedContract(providers as never, {
     compiledContract: TEMPLATES[t].compiled as never,
@@ -119,7 +138,10 @@ export function schemaName(tag: bigint): string | null {
   const bytes: number[] = [];
   for (let x = tag; x > 0n; x >>= 8n) bytes.unshift(Number(x & 0xffn));
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+    // Shown inside sentences about what a proof checks. A name with hidden
+    // characters isn't shown at all: cleaned up, it could pass for another type.
+    const name = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+    return name !== "" && cleanTitle(name) === name ? name : null;
   } catch {
     return null;
   }
@@ -314,6 +336,7 @@ export function templatePostError(t: Template, state: TemplateLedger, p: Templat
   }
   const postedAt = p.postedAt ?? postTime(Number(now) * 1000);
   if (p.deadline < postedAt + state.minWindow) return "Deadline is too soon";
+  if (p.deadline > postedAt + MAX_OPEN) return "Deadline is too far away";
   if (p.reward <= 0n) return "Reward has no value";
   if (p.reward < state.minReward) return "Reward is below the minimum";
   return null;
@@ -347,7 +370,13 @@ export async function postTemplate(t: Template, contract: TemplateContract, prov
   return { id, tx };
 }
 
-/** Solve: the answer (and a record's signature) go into private state for the call only. */
+/**
+ * Solve. Factors are committed to first, as in submitAnswer. A signed record
+ * isn't: its signature never leaves this device, so a poster who reads a
+ * pending record still can't submit it.
+ *
+ * The answer (and a record's signature) go into private state for the call only.
+ */
 export async function submitTemplate(
   contract: TemplateContract,
   providers: TemplateProviders,
@@ -356,21 +385,39 @@ export async function submitTemplate(
   answer: bigint[],
   signature: SchnorrSignature = NO_SIGNATURE,
   colorHex: string,
+  onWait?: (usableAt: bigint) => void,
 ) {
   const base = await readTemplateState(providers, address);
   if (!base) throw new Error("No private state for this contract: rejoin it first.");
   const write = async (s: PrivateBountiesPrivateState) => {
     await providers.privateStateProvider.forContract(address).set(PRIVATE_STATE_ID, s);
   };
-  await write({ ...base, answer, signature });
+  assertTimeToSubmit(v.deadline);
+  let submit = () => (contract as FoundContract<SignedContract>).callTx.submit(v.id, freshCoin(colorHex, 0n));
+  if (v.template === "factor") {
+    const factor = contract as FoundContract<FactorContract>;
+    const read = await providers.publicDataProvider.queryContractState(address);
+    if (read === null) throw new Error("The indexer has no state for this contract.");
+    const usableAt = await commitTo(
+      Factor.ledger(contractStateData(read)),
+      Factor.pureCircuits.commitmentFor(v.id, base.sk, answer),
+      v.deadline,
+      (digest, at) => factor.callTx.commit(digest, at),
+      onWait,
+    );
+    submit = () => factor.callTx.submit(v.id, freshCoin(colorHex, 0n), usableAt) as never;
+  }
+  const now = await readTemplateState(providers, address);
+  if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
+  await write({ ...now, answer, signature });
   try {
-    return await (contract as FoundContract<FactorContract>).callTx.submit(v.id, freshCoin(colorHex, 0n));
+    return await submit();
   } finally {
-    await write({ ...base, answer: NO_ANSWER, signature: NO_SIGNATURE });
+    await write({ ...now, answer: NO_ANSWER, signature: NO_SIGNATURE });
   }
 }
 
-export const refundTemplate = (contract: TemplateContract, v: TemplateView) => (contract as FoundContract<FactorContract>).callTx.refund(v.id);
+export const refundTemplate = (contract: TemplateContract, v: TemplateView, colorHex: string) => (contract as FoundContract<FactorContract>).callTx.refund(v.id, freshCoin(colorHex, 0n));
 
 /** The poster decrypts what the solver delivered: the factors, or the record. */
 export async function readTemplateAnswer(state: TemplateLedger, address: ContractAddress, v: TemplateView, posterSeed: Uint8Array): Promise<bigint[]> {

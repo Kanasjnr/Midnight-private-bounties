@@ -31,6 +31,11 @@ function entry(key: string) {
   return e;
 }
 
+/** Removes a localStorage value, for every component reading it. */
+export function removeLocalValue(key: string): void {
+  entry(key).set(null);
+}
+
 /** A localStorage value, and a way to change it (null removes it). */
 export function useLocalValue(key: string): [string | null, (v: string | null) => void] {
   const e = entry(key);

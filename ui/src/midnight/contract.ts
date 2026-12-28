@@ -11,7 +11,7 @@
 // plain ESM with no Node dependencies, so we import it directly. Run
 // `npm run compile` in examples/private-bounties first; the managed/ output is
 // gitignored.
-import { CompiledContract } from "@midnight-ntwrk/midnight-js-protocol/v9/compact-js";
+import { CompiledContract } from "@midnightntwrk/midnight-js-protocol/v9/compact-js";
 import {
   Contract,
   ledger,
@@ -26,7 +26,7 @@ import type { PrivateStateStorage } from "./private-state";
 export { Contract, ledger, pureCircuits, type Ledger };
 
 /** Every provable circuit, i.e. every ZK key set copy-zk.mjs serves. */
-export type PrivateBountiesCircuits = "postBounty" | "submit" | "refund";
+export type PrivateBountiesCircuits = "postBounty" | "commit" | "submit" | "refund";
 
 /**
  * Private state is whatever examples/private-bounties/contract/witnesses.ts builds.
