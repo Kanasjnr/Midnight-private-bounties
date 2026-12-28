@@ -8,9 +8,12 @@ import { DETAILS_MAX, parseAmount, postTime, randomBytes32, TITLE_MAX } from "@/
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { dateTime, night, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
-import { postWork, termsError } from "~/midnight/work-api";
+import { KEY_LINE_LENGTH, parseArbiterInvite, postWork, termsError, withArbiterKey, workCircuits } from "~/midnight/work-api";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
+import { useDraftField } from "~/lib/drafts";
+import { postedWork, type Posted } from "~/midnight/landed";
+import { Cost } from "~/components/cost";
 import { KindCard, Loading } from "~/pages/board";
 import { NOT_ENOUGH, PublicPost, RewardField, useReward } from "~/components/money";
 import { Amount, Button, cx, Field, Input, LinkButton, Panel, Textarea, Visibility } from "~/components/ui";
@@ -36,7 +39,7 @@ export function PostStart() {
       </div>
       {!work.address && (
         <p className="m-0 text-sm text-muted">
-          This board has no reviewed-work contract yet. <a href={href({ name: "settings" })} className="text-link">Add one in board settings</a>.
+          This board doesn't have reviewed work yet. <a href={href({ name: "settings" })} className="text-link">Add it in board settings</a>.
         </p>
       )}
     </div>
@@ -50,12 +53,12 @@ export function PostWorkPage() {
   if (status !== "connected" || locked || !deployment.address || !work.address) {
     return (
       <div className="flex flex-col items-start gap-4 py-16">
-        <p className="m-0 text-lg text-muted">Posting reviewed work needs a wallet, an unlocked store, and a board with a reviewed-work contract.</p>
+        <p className="m-0 text-lg text-muted">To post reviewed work, connect a wallet, enter your passphrase and open a board that has it.</p>
         <LinkButton href={href({ name: "setup" })}>Get set up</LinkButton>
       </div>
     );
   }
-  if (!work.state) return <Loading what="Reading reviewed work from the indexer" error={work.joinError ?? work.stateError?.message ?? null} />;
+  if (!work.state) return <Loading what="Loading the board" error={work.joinError ?? work.stateError?.message ?? null} />;
   return <PostWorkForm />;
 }
 
@@ -65,33 +68,38 @@ function days(text: string): bigint | null {
 }
 
 function PostWorkForm() {
-  const { work, now, payTo, run, deployment } = useSession();
+  const { work, now, payTo, run, deployment, draft } = useSession();
+  const d = draft("post-work");
   const state = work.state!;
   const [step, setStep] = useState<"edit" | "review">("edit");
   // The same for every try at this post, so a late one can't lock a second reward.
   const [salt] = useState(randomBytes32);
-  const [title, setTitle] = useState("");
-  const [details, setDetails] = useState("");
-  const [reward, setReward] = useState("300");
-  const [firstToClaim, setFirstToClaim] = useState(false);
-  const [deliver, setDeliver] = useState("14");
-  const [review, setReview] = useState("7");
-  const [deadline, setDeadline] = useState("30");
-  const [arbiter, setArbiter] = useState("");
-  const [appeal, setAppeal] = useState("7");
+  // Kept if they leave the page.
+  const [title, setTitle] = useDraftField(d, "title", "");
+  const [details, setDetails] = useDraftField(d, "details", "");
+  const [reward, setReward] = useDraftField(d, "reward", "300");
+  const [who, setWho] = useDraftField(d, "who", "pick");
+  const firstToClaim = who === "first";
+  const [deliver, setDeliver] = useDraftField(d, "deliver", "14");
+  const [review, setReview] = useDraftField(d, "review", "7");
+  const [deadline, setDeadline] = useDraftField(d, "deadline", "30");
+  const [arbiter, setArbiter] = useDraftField(d, "arbiter", "");
+  const [appeal, setAppeal] = useDraftField(d, "appeal", "7");
 
   const { reward: parsedReward, short } = useReward(reward);
-  const arbiterHex = arbiter.trim().toLowerCase();
-  const arbiterOk = arbiterHex === "" || /^[0-9a-f]{64}$/.test(arbiterHex);
+  const named = parseArbiterInvite(arbiter);
+  const isMe = named !== null && work.ps !== null && toHex(named.id) === toHex(workCircuits.arbiterId(work.ps.sk));
+  const arbiterError = !arbiter.trim() ? null : !named ? "That isn't an arbiter code. It starts with pbarb1" : isMe ? "That's your own code. An arbiter has to be someone else" : null;
+  const maxDetails = named ? DETAILS_MAX - KEY_LINE_LENGTH : DETAILS_MAX;
   const input = {
     title,
-    details,
+    details: withArbiterKey(details, named?.key ?? null),
     reward: parsedReward ?? 0n,
     firstToClaim,
     deliveryWindow: days(deliver) ?? 0n,
     reviewWindow: days(review) ?? 0n,
     deadline: now + (days(deadline) ?? 0n),
-    arbiter: arbiterHex && arbiterOk ? Uint8Array.from(arbiterHex.match(/../g)!, (h) => parseInt(h, 16)) : null,
+    arbiter: named?.id ?? null,
     appealWindow: days(appeal) ?? 0n,
     salt,
     postedAt: postTime(Number(now) * 1000),
@@ -99,20 +107,28 @@ function PostWorkForm() {
   const error =
     parsedReward === null
       ? "Enter the reward as a whole number"
-      : !arbiterOk
-        ? "An arbiter ID is 64 hex characters"
-        : (termsError(state, input, now) ?? (short ? NOT_ENOUGH : null));
+      : details.trim() === ""
+        ? title.trim() === ""
+          ? "Give the bounty a title"
+          : "Say what the work is"
+        : [...details.trim()].length > maxDetails
+          ? `Keep the description under ${maxDetails} characters${named ? ", so the arbiter's code fits" : ""}`
+          : (arbiterError ?? termsError(state, input, now) ?? (short ? NOT_ENOUGH : null));
   const claimsClose = input.deadline - input.deliveryWindow + 60n;
   const shownTitle = cleanTitle(title) || "Untitled work";
   const { contract, providers, address } = { contract: work.contract, providers: work.providers, address: work.address };
 
   const post = async () => {
     if (!contract || !providers || !address || error) return;
-    const out = await run("Posting work", shownTitle, async () => postWork(contract, providers, address, input, await payTo()), {
+    const out = await run<Posted>("Posting work", shownTitle, async () => postWork(contract, providers, address, input, await payTo()), {
       once: true,
       href: (r) => href({ name: "work", address, id: toHex(r.id) }),
+      landed: () => postedWork(providers, address, salt),
     });
-    if (out) go({ name: "work", address, id: toHex(out.id) });
+    if (out) {
+      d.clear();
+      go({ name: "work", address, id: toHex(out.id) });
+    }
   };
 
   return (
@@ -163,7 +179,7 @@ function PostWorkForm() {
             <Field id="title" label="Title" aside={`${[...title.trim()].length}/${TITLE_MAX}`}>
               <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Write a migration guide for the latest SDK" />
             </Field>
-            <Field id="details" label="What the work is" aside={`${[...details.trim()].length}/${DETAILS_MAX}`}>
+            <Field id="details" label="What the work is" aside={`${[...details.trim()].length}/${maxDetails}`}>
               <Textarea id="details" rows={5} value={details} onChange={(e) => setDetails(e.target.value)} placeholder="What should be delivered, and how you'll judge it. The contributor submits a link." />
             </Field>
             <RewardField value={reward} onChange={setReward} min={state.minReward} />
@@ -171,7 +187,7 @@ function PostWorkForm() {
               <legend className="mb-2 text-sm font-medium">Who works on it</legend>
               <div role="group" className="flex gap-0.5 rounded-lg bg-chip p-0.5">
                 {([[false, "You pick an applicant"], [true, "First to take it"]] as const).map(([v, label]) => (
-                  <button key={label} type="button" aria-pressed={firstToClaim === v} onClick={() => setFirstToClaim(v)} className={cx("h-9 flex-1 rounded-md text-sm font-medium transition-colors", firstToClaim === v ? "bg-page text-fg shadow-sm ring-1 ring-line" : "text-muted hover:text-fg")}>
+                  <button key={label} type="button" aria-pressed={firstToClaim === v} onClick={() => setWho(v ? "first" : "pick")} className={cx("h-9 flex-1 rounded-md text-sm font-medium transition-colors", firstToClaim === v ? "bg-page text-fg shadow-sm ring-1 ring-line" : "text-muted hover:text-fg")}>
                     {label}
                   </button>
                 ))}
@@ -193,9 +209,10 @@ function PostWorkForm() {
             </span>
             <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
               <legend className="mb-2 text-sm font-medium">Arbiter (optional)</legend>
-              <Input aria-label="Arbiter ID" className="font-mono text-[13px]" placeholder="Their arbiter ID, from their board card. Leave empty for none." value={arbiter} onChange={(e) => setArbiter(e.target.value)} />
-              {arbiterHex && <DaysField id="appeal" label="Time to appeal" value={appeal} onChange={setAppeal} />}
-              <span className="text-[13px] text-muted">An arbiter's only power is to overturn your rejection. Without one, a rejection reopens the work for someone else.</span>
+              <Input aria-label="Arbiter code" aria-invalid={arbiterError !== null} className="font-mono text-[13px]" placeholder="Paste their arbiter code. Leave empty for none." value={arbiter} onChange={(e) => setArbiter(e.target.value)} />
+              {arbiterError && <span role="alert" className="text-[13px] text-bad">{arbiterError}</span>}
+              {named && <DaysField id="appeal" label="Time to appeal" value={appeal} onChange={setAppeal} />}
+              <span className="text-[13px] text-muted">Someone both sides trust to settle a dispute. They find their code in their board settings on this same board. Their only power is to overturn your rejection. Without one, people may not want to take your work on, because you alone decide whether they're paid.</span>
             </fieldset>
             <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line pt-5">
               {error && (title || details) && <span className="mr-auto text-sm text-warn">{error}</span>}
@@ -225,7 +242,7 @@ function PostWorkForm() {
                   ["Time to deliver", span(input.deliveryWindow)],
                   ["Time to review", span(input.reviewWindow)],
                   ["Final deadline", dateTime(input.deadline)],
-                  ["Arbiter", input.arbiter ? `${arbiterHex.slice(0, 8)}…, ${span(input.appealWindow)} to appeal` : "None"],
+                  ["Arbiter", input.arbiter ? `Yes, with ${span(input.appealWindow)} to appeal` : "None"],
                 ] as const
               ).map(([k, v], i) => (
                 <div key={k} className="contents">
@@ -238,6 +255,7 @@ function PostWorkForm() {
               {" "}
               Once someone has submitted, you can refund the reward only if it goes unclaimed for {span(state.collectWindow)} after the review window.
             </PublicPost>
+            <Cost fee="post" />
             <div className="flex flex-wrap justify-end gap-3 border-t border-line pt-5">
               <Button variant="ghost" size="lg" onClick={() => setStep("edit")} disabled={deployment.busy !== null}>
                 Edit

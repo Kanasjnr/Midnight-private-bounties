@@ -1,7 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Eye, Lock, Search } from "lucide-react";
-import { toHex } from "@midnightntwrk/midnight-js-utils";
-import { workCircuits } from "~/midnight/work-api";
 import { useWallet } from "@/hooks/use-wallet";
 import { NETWORK_IDS } from "@/providers/wallet-context";
 import { useMidnightProviders } from "@/providers/midnight-providers";
@@ -15,7 +13,7 @@ import { BountyTable } from "~/components/bounty-table";
 import { Amount, Button, CopyButton, cx, Dot, LinkButton, Panel } from "~/components/ui";
 import { useCanAct } from "~/components/wallet-gate";
 import { canBrowse } from "~/midnight/read-only";
-import { boardCode, inviteLink, parseBoardCode } from "~/lib/board-code";
+import { boardCode, inviteLink, nameFrom, parseBoardCode, type BoardCode } from "~/lib/board-code";
 
 export function BoardPage() {
   const { status } = useWallet();
@@ -24,24 +22,35 @@ export function BoardPage() {
   // With no wallet, a board can still be read where the network has a public indexer.
   if (!boardAddress || (browsing && status !== "connected" && !canBrowse(network))) return <Welcome />;
   const error = deployment.error ?? stateError?.message ?? null;
-  if (!state) return <Loading what={error ? null : "Reading the board from the indexer"} error={error} />;
+  if (!state) return <Loading what={error ? null : "Loading bounties"} error={error} />;
   return <Board key={boardAddress} address={boardAddress} />;
 }
 
 /** A shared board link (`#/board/<network>/<code>`): opens the board, read-only until a wallet joins it. */
 export function OpenBoardPage({ route }: { route: Extract<Route, { name: "open-board" }> }) {
   const { status, setRequestedNetworkId } = useWallet();
-  const { network, boardAddress, openBoard, deployment } = useSession();
-  const code = parseBoardCode(route.code);
-  if (!code || !(NETWORK_IDS as readonly string[]).includes(route.network)) return <Loading what={null} error="That board link is broken. Ask whoever shared it for the board code." />;
-  if (boardAddress === code.verified && network === route.network) return <BoardPage />;
+  const { network, boardAddress, openBoard, deployment, work, templates } = useSession();
+  const invited = parseBoardCode(route.code);
+  if (!invited || !(NETWORK_IDS as readonly string[]).includes(route.network)) return <Loading what={null} error="That board link is broken. Ask whoever shared it for the board code." />;
+  // The same board, sent again after its owner added a kind of bounty, is still worth opening.
+  const known = boardAddress === invited.verified && network === route.network;
+  const code = known ? withKnown(invited, { work: work.address, factor: templates.factor.address, signed: templates.signed.address }) : invited;
+  if (known && code.work === work.address && code.factor === templates.factor.address && code.signed === templates.signed.address) return <BoardPage />;
   const elsewhere = route.network !== network;
+  const name = nameFrom(route.label && encodeURIComponent(route.label));
   return (
     <div className="flex flex-col items-start gap-4 py-16">
-      <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Open this board?</h1>
+      <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">{known ? "This board has more now" : "Open this board?"}</h1>
       <p className="m-0 max-w-[560px] text-muted">
-        Board <span className="font-mono text-fg-2">{short(code.verified, 10, 8)}</span> on {networkName(route.network)}.
-        {boardAddress && !elsewhere ? " It replaces the board you have open now." : ""}
+        {name ? (
+          <>
+            Whoever made this link calls it <strong className="font-medium text-fg">{name}</strong>. It's board{" "}
+          </>
+        ) : (
+          "Board "
+        )}
+        <span className="font-mono text-fg-2">{short(code.verified, 10, 8)}</span> on {networkName(route.network)}.
+        {known ? " This link adds kinds of bounty that your browser doesn't show yet." : boardAddress && !elsewhere ? " It replaces the board you have open now." : ""}
         {elsewhere && status === "connected" ? ` Your wallet is on ${networkName(network)}: switch it to ${networkName(route.network)} and reconnect to open it.` : ""}
       </p>
       {/* Switching the network first: each network keeps its own board addresses. */}
@@ -52,13 +61,21 @@ export function OpenBoardPage({ route }: { route: Extract<Route, { name: "open-b
           </Button>
         )
       ) : (
-        <Button size="lg" busy={deployment.busy === "joining"} onClick={() => openBoard(code)}>
-          Open the board
+        <Button size="lg" busy={deployment.busy === "joining"} onClick={() => openBoard(code, route.label)}>
+          {known ? "Add them" : "Open the board"}
         </Button>
       )}
     </div>
   );
 }
+
+/** An invite to a board that's open already, keeping what this browser knows and the invite leaves out. */
+const withKnown = (code: BoardCode, known: Omit<BoardCode, "verified">): BoardCode => ({
+  verified: code.verified,
+  work: code.work ?? known.work,
+  factor: code.factor ?? known.factor,
+  signed: code.signed ?? known.signed,
+});
 
 const NEED_TEXT: Record<Need, [string, string]> = {
   read: ["an answer to read", "answers to read"],
@@ -66,6 +83,9 @@ const NEED_TEXT: Record<Need, [string, string]> = {
   review: ["a submission to review", "submissions to review"],
   deliver: ["work to deliver", "pieces of work to deliver"],
   collect: ["a reward to claim", "rewards to claim"],
+  finish: ["an answer to finish sending", "answers to finish sending"],
+  overturn: ["an appeal to decide", "appeals to decide"],
+  reopen: ["work to reopen", "pieces of work to reopen"],
 };
 
 function BrowsingNote() {
@@ -84,7 +104,7 @@ function BrowsingNote() {
 }
 
 function Board({ address }: { address: string }) {
-  const { items, now, hidden, work, network } = useSession();
+  const { items, now, hidden, work, network, boardName } = useSession();
   const canAct = useCanAct();
   const [kind, setKind] = useState<Kind | "all">("all");
   const [phase, setPhase] = useState<"active" | "done">("active");
@@ -109,7 +129,7 @@ function Board({ address }: { address: string }) {
     <div className="flex flex-col gap-8">
       <header className="flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
         <div className="flex max-w-[640px] flex-col gap-2">
-          <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Bounties</h1>
+          <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">{boardName ?? "Bounties"}</h1>
           <p className="m-0 text-base text-muted">
             Work you can take on and deliver, and questions a proof can check. Every reward is held by the contract and paid in NIGHT,
             straight to your wallet.
@@ -193,8 +213,8 @@ function Board({ address }: { address: string }) {
             footer={
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3 text-[13px] text-faint">
                 <span>
-                  Showing {rows.length} · read live from the {networkName(network)} indexer
-                  {!work.address && " · this board has no reviewed-work contract yet"}
+                  {rows.length} here, live from {networkName(network)}
+                  {!work.address && " · this board has no reviewed work yet"}
                 </span>
                 {hiddenHere > 0 && (
                   <button type="button" onClick={() => setShowHidden(!showHidden)} className="text-link hover:text-link-hover">
@@ -212,7 +232,7 @@ function Board({ address }: { address: string }) {
               You
             </h2>
             <dl className="m-0 grid grid-cols-[minmax(0,1fr)_auto] border-t border-line-soft text-sm">
-              <SideRow label="Working on" value={String(items.filter((b) => b.needs === "deliver").length)} />
+              <SideRow label="Working on" value={String(items.filter((b) => b.working && b.escrowed).length)} />
               <SideRow label="To review" value={String(needCounts.get("review") ?? 0)} />
               <SideRow label="Answers to read" value={String(needCounts.get("read") ?? 0)} />
               <SideRow label="Refund ready" value={`${night(sumOf((b) => b.needs === "refund"))} NIGHT`} />
@@ -295,21 +315,21 @@ export function ProvingCard() {
   return (
     <section aria-labelledby="prover-title" className="flex flex-col gap-2 rounded-lg border border-line p-4">
       <h2 id="prover-title" className="m-0 text-[15px] font-semibold">
-        Proving
+        Where proofs are made
       </h2>
       <span className="inline-flex items-center gap-2 text-sm">
         <Dot tone={!local ? "warn" : server.status === "ready" ? "ok" : server.status === "checking" ? "muted" : "bad"} />
         {!local
           ? "Your wallet makes the proofs"
           : server.status === "ready"
-            ? "Local proof server ready"
+            ? "The privacy helper is running"
             : server.status === "checking"
-              ? "Checking the local proof server"
-              : "Local proof server not running"}
+              ? "Checking the privacy helper"
+              : "The privacy helper isn't running"}
       </span>
       <span className="text-[13px] text-muted">
         {local
-          ? "Every post, solve and refund is proved on this machine, so your answers and keys never leave it."
+          ? "On this computer, so your answers and keys never leave it."
           : "The wallet, and any service it proves with, sees your answers and keys."}
       </span>
       <a href={href({ name: "settings" })} className="text-sm font-medium text-link no-underline hover:text-link-hover">
@@ -320,10 +340,9 @@ export function ProvingCard() {
 }
 
 function BoardCard({ address }: { address: string }) {
-  const { work, templates, network } = useSession();
+  const { work, templates, network, boardName } = useSession();
   const code = boardCode(address, work.address, templates.factor.address, templates.signed.address);
-  const link = inviteLink(network, code);
-  const arbiter = work.ps ? toHex(workCircuits.arbiterId(work.ps.sk)) : null;
+  const link = inviteLink(network, code, boardName);
   return (
     <section aria-labelledby="board-title" className="flex flex-col gap-2 rounded-lg border border-line p-4">
       <h2 id="board-title" className="m-0 text-[15px] font-semibold">
@@ -337,12 +356,6 @@ function BoardCard({ address }: { address: string }) {
         Or share a link anyone can open, even without a wallet
         <CopyButton text={link} label="Copy the board link" />
       </span>
-      {arbiter && (
-        <span className="flex items-center gap-1 text-[13px] text-muted">
-          Your arbiter ID <span className="font-mono text-fg-2">{short(arbiter, 6, 4)}</span>
-          <CopyButton text={arbiter} label="Copy your arbiter ID" />
-        </span>
-      )}
       <a href={href({ name: "settings" })} className="text-sm font-medium text-link no-underline hover:text-link-hover">
         Board settings
       </a>

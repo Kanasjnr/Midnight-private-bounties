@@ -6,6 +6,7 @@ import { parseNight } from "@/midnight/private-bounties-api";
 import { FAUCETS } from "~/lib/faucet";
 import { night, short } from "~/lib/format";
 import { rememberPayment, useSession } from "~/session";
+import { Cost } from "~/components/cost";
 import { Amount, Button, CopyButton, Field, Panel } from "~/components/ui";
 
 /** A wallet address, shortened, with a copy button. */
@@ -100,7 +101,7 @@ export function Paid({ title, idHex, reward, children }: { title: string; idHex:
  * the bounty was posted from: a poster who lost this browser's keys isn't
  * locked out, and a visitor can send it back for them.
  */
-export function Refund({ reward, refundTo, mine, why, title, disabled, onRefund }: { reward: bigint; refundTo: Uint8Array; mine: boolean; why?: string; title: string; disabled: boolean; onRefund: () => Promise<unknown> }) {
+export function Refund({ reward, refundTo, mine, why, title, disabled, onRefund, landed }: { reward: bigint; refundTo: Uint8Array; mine: boolean; why?: string; title: string; disabled: boolean; onRefund: () => Promise<unknown>; landed?: () => Promise<unknown> }) {
   const { addressText, run, deployment } = useSession();
   return (
     <section aria-labelledby="refund-title" className="flex flex-col gap-3">
@@ -112,10 +113,11 @@ export function Refund({ reward, refundTo, mine, why, title, disabled, onRefund 
         {!mine && " Anyone can send it, for the network fee."} <Address text={addressText(refundTo)} />
       </p>
       <div>
-        <Button size="lg" variant={mine ? "primary" : "ghost"} disabled={disabled || deployment.busy !== null} busy={deployment.busy === REFUNDING} onClick={() => void run(REFUNDING, title, onRefund)}>
+        <Button size="lg" variant={mine ? "primary" : "ghost"} disabled={disabled || deployment.busy !== null} busy={deployment.busy === REFUNDING} onClick={() => void run<unknown>(REFUNDING, title, onRefund, { landed })}>
           Refund {night(reward)} NIGHT
         </Button>
       </div>
+      <Cost fee="small" />
     </section>
   );
 }

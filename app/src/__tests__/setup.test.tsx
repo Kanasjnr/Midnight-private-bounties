@@ -179,7 +179,7 @@ describe("setup screens", () => {
     expect(screen.getByRole("link", { name: "Get 1AM" })).toHaveAttribute("href", "https://1am.xyz");
   });
   it("shows what's wrong with an invite", async () => {
-    render(<BoardView onJoin={() => "That invite is for Preprod"} joining={false} onCreate={vi.fn()} canCreate noDust={false} error={null} />);
+    render(<BoardView onJoin={() => "That invite is for Preprod"} joining={false} onCreate={vi.fn()} canCreate noDust={false} lowDust={false} error={null} />);
     await userEvent.type(screen.getByLabelText("Invite link or code"), "x");
     await userEvent.click(screen.getByRole("button", { name: "Join" }));
     expect(screen.getByRole("alert")).toHaveTextContent("That invite is for Preprod");

@@ -17,6 +17,9 @@ import {
 } from "~/midnight/verified-api";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
+import { useDraftField } from "~/lib/drafts";
+import { postedTemplate, type Posted } from "~/midnight/landed";
+import { Cost } from "~/components/cost";
 import { NOT_ENOUGH, PublicPost, RewardField, useReward } from "~/components/money";
 import { Amount, Button, cx, Field, Input, LinkButton, Panel, Textarea, Visibility } from "~/components/ui";
 
@@ -27,22 +30,24 @@ const PRESETS = [
 ] as const;
 
 export function TemplatePostForm({ t }: { t: Template }) {
-  const { templates, now, payTo, run, deployment } = useSession();
+  const { templates, now, payTo, run, deployment, draft } = useSession();
+  const d = draft(`post-${t}`);
   const slot = templates[t];
   const [step, setStep] = useState<"edit" | "review">("edit");
   // The same for every try at this post, so a late one can't lock a second reward.
   const [salt] = useState(randomBytes32);
-  const [title, setTitle] = useState("");
-  const [details, setDetails] = useState("");
-  const [reward, setReward] = useState("100");
+  const [title, setTitle] = useDraftField(d, "title", "");
+  const [details, setDetails] = useDraftField(d, "details", "");
+  const [reward, setReward] = useDraftField(d, "reward", "100");
   const [preset, setPreset] = useState<bigint>(86_400n);
   // factor
-  const [n, setN] = useState("");
+  const [n, setN] = useDraftField(d, "n", "");
   // signed record
-  const [issuer, setIssuer] = useState("");
-  const [type, setType] = useState(RECORD_TYPES[0]!.name);
-  const [field, setField] = useState(1);
-  const [threshold, setThreshold] = useState("");
+  const [issuer, setIssuer] = useDraftField(d, "issuer", "");
+  const [type, setType] = useDraftField(d, "type", RECORD_TYPES[0]!.name);
+  const [fieldText, setField] = useDraftField(d, "field", "1");
+  const field = Number(fieldText);
+  const [threshold, setThreshold] = useDraftField(d, "threshold", "");
 
   if (!slot.state) return null;
   const state = slot.state;
@@ -80,11 +85,15 @@ export function TemplatePostForm({ t }: { t: Template }) {
   const post = async () => {
     if (!slot.contract || !slot.providers || !slot.address || error) return;
     const address = slot.address;
-    const out = await run("Posting bounty", shownTitle, async () => postTemplate(t, slot.contract!, slot.providers!, address, input, await payTo()), {
+    const out = await run<Posted>("Posting bounty", shownTitle, async () => postTemplate(t, slot.contract!, slot.providers!, address, input, await payTo()), {
       once: true,
       href: (r) => href({ name: "bounty", address, id: toHex(r.id) }),
+      landed: () => postedTemplate(t, slot.providers!, address, salt),
     });
-    if (out) go({ name: "bounty", address, id: toHex(out.id) });
+    if (out) {
+      d.clear();
+      go({ name: "bounty", address, id: toHex(out.id) });
+    }
   };
 
   const checks =
@@ -151,7 +160,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
                     </datalist>
                   </Field>
                   <Field id="field" label="Field to check">
-                    <select id="field" value={field} onChange={(e) => setField(Number(e.target.value))} className="h-11 rounded-lg border border-line-strong bg-surface px-3 text-fg">
+                    <select id="field" value={field} onChange={(e) => setField(e.target.value)} className="h-11 rounded-lg border border-line-strong bg-surface px-3 text-fg">
                       {fields.map((f, i) => (
                         <option key={f} value={i + 1}>
                           {f}
@@ -196,7 +205,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
             <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] overflow-hidden rounded-lg border border-line text-sm">
               {(
                 [
-                  ["Template", TEMPLATES[t].name],
+                  ["Kind", TEMPLATES[t].name],
                   ["Title", shownTitle],
                   ["Question", details.trim()],
                   ["The proof checks", checks],
@@ -211,6 +220,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
               ))}
             </dl>
             <PublicPost />
+            <Cost fee="post" />
             <div className="flex flex-wrap justify-end gap-3 border-t border-line pt-5">
               <Button variant="ghost" size="lg" onClick={() => setStep("edit")} disabled={deployment.busy !== null}>
                 Edit
