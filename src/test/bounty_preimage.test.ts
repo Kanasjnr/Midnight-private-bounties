@@ -55,7 +55,7 @@ const REWARD = STAR / 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
-// Short, to keep the run short; a real board needs minutes (the app uses two).
+// Short, to keep the run short; a real board needs minutes (the app uses ten).
 const COMMIT_DELAY = 5n;
 // How long a commit gets to be proved and land before its delay must start.
 const COMMIT_LANDING = 180n;
@@ -277,29 +277,47 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     expect((await query()).bounties.lookup(D4).status).toEqual(Status.REFUNDED);
   }, LONG);
 
+  /** `p`, holding each proved and balanced transaction back until `at` (seconds) has passed. */
+  function heldUntil(p: Party, at: number): Party {
+    const { midnightProvider } = p.prov;
+    const submitTx: typeof midnightProvider.submitTx = async (tx) => {
+      await new Promise((r) => setTimeout(r, Math.max(0, at * 1000 - Date.now())));
+      return midnightProvider.submitTx(tx);
+    };
+    return { ...p, prov: { ...p.prov, midnightProvider: { ...midnightProvider, submitTx } } };
+  }
+
   it('D5: a submit landing after the deadline is rejected whole, and pays nobody', async () => {
     const answer = randomAnswer();
-    // Long enough for the post to land (about 36 s here), short enough that a
-    // proven submit (about 65 s) lands after it.
     // The commitment comes first, or the deadline would pass while it ages.
     const salt = newId();
     const usableAt = await commit(bob, pure.bountyIdFor(salt, alice.sk), answer, 'D5');
-    const { id } = await post(salt, answer, nowSec() + 60, 'D5 postBounty');
+    // Room to post and to prove on a slow machine; the submission is then held
+    // until the deadline has passed.
+    const deadline = nowSec() + 300;
+    const { id } = await post(salt, answer, deadline, 'D5 postBounty');
     const bobBefore = await balance(bob);
-
-    let outcome = 'accepted';
-    try {
-      await call(bob, 'D5 late submit', 'submit', [id, addressOf(bob.wallet), usableAt], answer);
-    } catch (e) {
-      const msg = errText(e);
-      outcome = /Deadline has passed/.test(msg) ? 'rejected before proving' : 'rejected by the node';
-      logger.info(`D5: ${outcome}: ${msg.slice(0, 300)}`);
-    }
-    expect(outcome).not.toEqual('accepted');
+    await expect(call(heldUntil(bob, deadline + 20), 'D5 late submit', 'submit', [id, addressOf(bob.wallet), usableAt], answer)).rejects.toThrow(
+      /rejected the transaction|recorded on chain with status 'Fail/,
+    );
     await syncWallet(logger, bob.wallet.wallet, 600_000);
     expect(await settledNight(bob.wallet, bobBefore)).toEqual(bobBefore);
     const l = await query();
     expect(l.bounties.lookup(id).status).toEqual(Status.OPEN);
     expect(l.deliveries.member(id)).toBe(false);
+  }, LONG);
+
+  it("D6: a post that fails on chain doesn't cost the poster the reward", async () => {
+    const salt = newId();
+    const id = pure.bountyIdFor(salt, alice.sk);
+    const key = await posterKeyFor(posterSeed, address, id);
+    const before = await balance(alice);
+    const deadline = nowSec() + 60;
+    await expect(
+      call(heldUntil(alice, deadline + 20), 'D6 late post', 'postBounty', [salt, REWARD, addressOf(alice.wallet), pure.posterPublicKey(key), pure.answerHash(randomAnswer()), BigInt(deadline), TITLE, DETAILS, postedAt()]),
+    ).rejects.toThrow(/rejected the transaction|recorded on chain with status 'Fail/);
+    await syncWallet(logger, alice.wallet.wallet, 600_000);
+    expect(await settledNight(alice.wallet, before)).toEqual(before);
+    expect((await query()).bounties.member(id)).toBe(false);
   }, LONG);
 });

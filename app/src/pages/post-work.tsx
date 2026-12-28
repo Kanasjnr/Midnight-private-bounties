@@ -106,6 +106,7 @@ function PostWorkForm() {
   const post = async () => {
     if (!contract || !providers || !address || error) return;
     const out = await run("Posting work", shownTitle, async () => postWork(contract, providers, address, input, await payTo()), {
+      once: true,
       href: (r) => href({ name: "work", address, id: toHex(r.id) }),
     });
     if (out) go({ name: "work", address, id: toHex(out.id) });
@@ -131,8 +132,8 @@ function PostWorkForm() {
           priv="Who applied, what they told you, and what they submitted"
         />
         <p className="m-0 text-[13px] text-muted">
-          Applications and chat travel over public relays. They can't read them, but they see your IP address and can tell that your
-          bounties belong to the same person. Use Tor or a VPN if that matters.
+          Applications and chat travel over public relays. They can't read them, but they see your IP address. Your bounties show
+          your wallet, so a relay can connect the two. Use Tor or a VPN if that matters.
         </p>
       </aside>
 

@@ -87,7 +87,7 @@ export function TemplateBounty({ slot, v }: { slot: TemplateSession; v: Template
                 ],
                 ...((v.postedAt !== null ? [["Posted", ago(v.postedAt, now)]] : []) as [ReactNode, ReactNode][]),
                 ["Template", TEMPLATES[v.template].name],
-                ["Poster", v.mine ? "You" : <Address tight text={addressText(v.refundTo)} />],
+                ["Refunds go to", v.mine ? "You" : <Address tight text={addressText(v.refundTo)} />],
                 [
                   "Bounty ID",
                   <span className="inline-flex items-center gap-1 font-mono text-[13px] whitespace-nowrap">

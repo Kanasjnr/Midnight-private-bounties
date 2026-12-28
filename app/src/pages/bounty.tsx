@@ -180,7 +180,7 @@ function SolverView({ b }: { b: BountyView }) {
       crumb={{ name: "board" }}
       aside={
         <>
-          <Details b={b} extra={[["Poster", <Address tight text={addressText(b.refundTo)} />]]} />
+          <Details b={b} extra={[["Refunds go to", <Address tight text={addressText(b.refundTo)} />]]} />
           <section aria-labelledby="vis" className="flex flex-col gap-3">
             <h2 id="vis" className="m-0 text-[15px] font-semibold">
               When you solve it

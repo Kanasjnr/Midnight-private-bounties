@@ -20,12 +20,15 @@ import { witnesses } from "../../../contract/witnesses.js";
 import type { PrivateBountiesPrivateState } from "@/midnight/contract";
 import { encodeAnswer, newPrivateState } from "@/midnight/private-bounties-api";
 import {
+  assertFairWindows,
+  COLLECT_WINDOW,
   contributorPseudonym,
   checkedPosterKey,
   makeApplication,
   noticeEnd,
   openApplication,
   readSubmission,
+  SLACK as APP_SLACK,
   windowEnd,
   workActionError,
   WorkStatus,
@@ -290,5 +293,13 @@ describe("reviewed work, against the compiled contract", { timeout: 120_000 }, (
     expect(workActionError("collect", f.board.ledger, view(f, id, f.contributor), nowSec())).toEqual("Past the collect-by time");
     expect(workActionError("refund", f.board.ledger, view(f, id, f.poster), nowSec())).toBeNull();
     expect(workItem(view(f, id, f.poster), f.board.ledger, ADDRESS, nowSec()).needs).toEqual("refund");
+  });
+});
+
+describe("the settings of a board someone else made", () => {
+  it("are refused when silence wouldn't really pay, or the slack isn't the app's (fourth audit, M1)", () => {
+    expect(() => assertFairWindows({ slack: APP_SLACK, collectWindow: COLLECT_WINDOW })).not.toThrow();
+    expect(() => assertFairWindows({ slack: APP_SLACK, collectWindow: 1n })).toThrow("too little time");
+    expect(() => assertFairWindows({ slack: 1n, collectWindow: COLLECT_WINDOW })).toThrow("time limits");
   });
 });

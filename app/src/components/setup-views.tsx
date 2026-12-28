@@ -142,7 +142,7 @@ export const ABOUT: Record<Exclude<SetupStage, "opening" | "joining"> | "forgot"
     over: "You are creating",
     title: "A new board",
     text: "It takes a few minutes. If one part fails, only that part is tried again.",
-    note: ["Public", "The board, and the wallet that made it."],
+    note: ["Public", "The board and its settings."],
     stays: ["Stays with you", "The keys you use on this board."],
   },
   ready: {

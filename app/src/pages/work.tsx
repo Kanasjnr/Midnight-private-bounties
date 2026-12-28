@@ -160,7 +160,7 @@ function WorkDetail({ v }: { v: WorkView }) {
                 ["Time to deliver", span(t.deliveryWindow)],
                 ["Time to review", span(t.reviewWindow)],
                 ["Final deadline", dateTime(t.deadline)],
-                ["Poster", v.mine ? "You" : <Address tight text={addressText(v.refundTo)} />],
+                ["Refunds go to", v.mine ? "You" : <Address tight text={addressText(v.refundTo)} />],
                 ["Arbiter", t.hasArbiter ? `Yes, ${span(t.appealWindow)} to appeal` : "None"],
                 [
                   "Work ID",
@@ -414,6 +414,11 @@ function ContributorSteps({ v }: { v: WorkView }) {
           It's yours: <Countdown deadline={endsAt(v)} before="deliver within" after="the delivery window ended" />.{v.notice !== null && " The poster cut this short: after that, anyone can reopen it."} Submit a link to the work. It's encrypted
           so only the poster can read it, and their review window starts when it lands.
         </p>
+        {endsAt(v) > now && endsAt(v) - now < 600n && (
+          <p role="alert" className="m-0 text-sm text-warn">
+            Very little time is left. If your submission lands after the window ends, it doesn't count, but the poster may still be able to read the link.
+          </p>
+        )}
         <Field id="link" label="Link to the work" aside={`${bytes}/124 bytes`}>
           <Input id="link" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://github.com/…/pull/42" />
         </Field>
@@ -449,7 +454,7 @@ function ContributorSteps({ v }: { v: WorkView }) {
           {ready ? (
             <>
               Goes to your connected wallet. {nightAddress && <Address text={nightAddress} />} The payment is public: anyone can see this address and the amount. Claim before{" "}
-              {dateTime(v.until + work.state!.collectWindow)}, or the poster can take the reward back.
+              {dateTime(v.until + work.state!.collectWindow)}, or it can be refunded to the poster.
             </>
           ) : (
             "Unlocks when the poster accepts your work."
@@ -523,7 +528,7 @@ function PosterActions({ v }: { v: WorkView }) {
       {(v.status === WorkStatus.APPROVED || (v.status === WorkStatus.SUBMITTED && now >= v.until)) && !canRefund && (
         <Section title="Waiting for the contributor to claim the reward">
           <p className="m-0 text-muted">
-            The payment to their wallet will be public. If they never claim it, you can refund it after {dateTime(v.until + state.collectWindow)}.
+            The payment to their wallet will be public. If they never claim it, it can be refunded to you after {dateTime(v.until + state.collectWindow)}.
           </p>
         </Section>
       )}

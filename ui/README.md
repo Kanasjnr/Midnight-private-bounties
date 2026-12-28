@@ -46,7 +46,7 @@ verification checklist.
   pending post can't be front-run with its own ID. See
   `docs/security-audit-2.md`.
 - **Commit, then submit.** `submitAnswer` commits to the answer, waits until the
-  commitment is usable (about seven minutes), then submits. Otherwise the poster
+  commitment is usable (about 15 minutes), then submits. Otherwise the poster
   could read the answer in the pending transaction and claim the reward first. A
   retry reuses the commitment. See `docs/security-audit-3.md`.
 - **Pre-checks.** Every solve, refund and decrypt check on the board comes
@@ -112,7 +112,7 @@ and P needs NIGHT for the rewards.
       sets its own passphrase. The board shows both bounties, neither as S's.
 - [ ] **Wrong answer:** S types a wrong answer; Solve stays disabled with
       "Wrong answer", and nothing is sent to the wallet.
-- [ ] **Solve:** S solves the first bounty. Two wallet approvals, about seven
+- [ ] **Solve:** S solves the first bounty. Two wallet approvals, about 15
       minutes apart; the board shows it SOLVED, and S's NIGHT balance gains
       exactly 100 once the wallet syncs.
 - [ ] **Decrypt:** P decrypts and reads S's answer. S sees no decrypt button.

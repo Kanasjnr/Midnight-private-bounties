@@ -79,10 +79,11 @@ export const MIN_REWARD = 10n * STAR_PER_NIGHT;
 export const MIN_WINDOW = 30n * 60n;
 /**
  * How long an answer must have been committed to before it can be submitted.
- * It has to be longer than a submission normally takes to land, or a poster who
- * reads the answer in the pending transaction could still get in first.
+ * A poster can read the answer in the pending submission, and can stop that
+ * submission from landing (fourth audit, H1). So this has to leave time to
+ * notice, and to prove, approve and land it again, before their copy is usable.
  */
-export const COMMIT_DELAY = 120n;
+export const COMMIT_DELAY = 600n;
 
 const TEMPLATE: Template<Ledger> = {
   contract: new PrivateBounties(witnesses),
@@ -383,7 +384,14 @@ export async function submitAnswer(
   if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
   await writePrivateState(providers, address, { ...now, answer });
   try {
-    return await submit(contract, id, to, usableAt);
+    return await retryRefused(
+      () => submit(contract, id, to, usableAt),
+      undefined,
+      async () => {
+        const latest = await providers.publicDataProvider.queryContractState(address);
+        return latest !== null && ledger(contractStateData(latest)).bounties.lookup(id).status !== Status.OPEN;
+      },
+    );
   } finally {
     await writePrivateState(providers, address, { ...now, answer: NO_ANSWER });
   }

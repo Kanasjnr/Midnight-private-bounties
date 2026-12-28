@@ -1,5 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { didNotLand, NOT_SEEN, retryRefused } from "../../../contract/retry.js";
 import { instrument, TxProvider, useTx, type TxPhase } from "~/tx";
 
 describe("instrument", () => {
@@ -62,7 +63,73 @@ describe("a wallet still busy with the last transaction", () => {
   });
 });
 
+describe("a transaction that never lands", () => {
+  // As the indexer provider is: a class instance, whose methods a spread would drop.
+  class Indexer {
+    constructor(private answer: () => Promise<string>) {}
+    seen: unknown[] = [];
+    watchForTxData(id: string, options?: unknown) {
+      this.seen.push([id, options]);
+      return this.answer();
+    }
+    queryContractState() {
+      return this.seen.length;
+    }
+  }
+  const setup = (answer: () => Promise<string>) => {
+    const base = { proofProvider: { proveTx: vi.fn() }, walletProvider: { balanceTx: vi.fn() }, midnightProvider: { submitTx: vi.fn() }, publicDataProvider: new Indexer(answer) };
+    return { base, p: instrument(base as never, () => {}) as unknown as typeof base };
+  };
+
+  it("is waited for with a limit, and the provider keeps its other methods", async () => {
+    const { base, p } = setup(async () => "landed");
+    expect(await p.publicDataProvider.watchForTxData("ab")).toBe("landed");
+    expect(base.publicDataProvider.seen).toEqual([["ab", { maxWaitMs: 180_000 }]]);
+    expect(p.publicDataProvider.queryContractState()).toBe(1);
+  });
+
+  it("says so in plain words, as something worth sending again", async () => {
+    const { p } = setup(() => Promise.reject(new Error("watchForTxData found nothing for ab within 180000 ms.")));
+    const err = await p.publicDataProvider.watchForTxData("ab").catch((e: unknown) => e);
+    expect((err as Error).message).toBe(NOT_SEEN);
+    expect(didNotLand(err)).toBe(true);
+  });
+});
+
+describe("sending again", () => {
+  const refused = () => new Error("submitTx rejected the transaction");
+  it("resends what the node refused, what failed in a block, and nothing else", async () => {
+    const send = vi.fn<() => Promise<string>>().mockRejectedValueOnce(refused()).mockRejectedValueOnce(new Error("The call was recorded on chain with status 'FailFallible' rather than")).mockResolvedValue("ok");
+    expect(await retryRefused(send, 0)).toBe("ok");
+    const no = vi.fn(() => Promise.reject(new Error("x", { cause: { code: "Rejected" } })));
+    await expect(retryRefused(no, 0)).rejects.toThrow("x");
+    expect(no).toHaveBeenCalledOnce();
+  });
+  it("stops once the bounty was settled meanwhile", async () => {
+    const send = vi.fn(() => Promise.reject(refused()));
+    await expect(retryRefused(send, 0, async () => true)).rejects.toThrow("settled while your transaction was on its way");
+    expect(send).toHaveBeenCalledOnce();
+  });
+});
+
 describe("TxProvider", () => {
+  it("offers a retry of a post only when it wasn't sent, so a reward isn't locked twice", async () => {
+    let api!: ReturnType<typeof useTx>;
+    function Probe() {
+      api = useTx();
+      return null;
+    }
+    render(<TxProvider><Probe /></TxProvider>);
+    const failAt = (phase: TxPhase) =>
+      act(async () => {
+        await api.track("Posting", "T", async () => { api.report(phase); throw new Error("no"); }, { retry: () => {}, once: true }).catch(() => {});
+      });
+    await failAt("wallet");
+    expect(api.entries[0]!.retry).toBeDefined();
+    await failAt("sending");
+    expect(api.entries[0]!.retry).toBeUndefined();
+  });
+
   it("shows the wallet's own reason, which Midnight.js leaves out of its error", async () => {
     let api!: ReturnType<typeof useTx>;
     function Probe() {

@@ -28,6 +28,7 @@ import {
   type Work,
 } from "../../../contract/managed/bounty_reviewed_work/contract/index.js";
 import { assertSafeBoard, deployImmutable, type Template } from "../../../contract/deploy.js";
+import { retryRefused } from "../../../contract/retry.js";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_ANSWER, randomScalar, witnesses } from "../../../contract/witnesses.js";
 import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/contract";
@@ -67,6 +68,19 @@ export const CompiledWorkContract = CompiledContract.make("BountyReviewedWorkCon
 export const SLACK = 15n * 60n;
 /** How long approved or unreviewed work stays collectable after its review-by. */
 export const COLLECT_WINDOW = 90n * 86_400n;
+/** The shortest collect window worth joining: under this, a contributor could miss the only time they can be paid. */
+export const MIN_COLLECT_WINDOW = 7n * 86_400n;
+
+/**
+ * Refuses a board whose settings would cheat a contributor. The contract takes
+ * a collect window of a second, which makes "silence pays" worthless (fourth
+ * audit, M1), and a different slack changes how far a window can be cut.
+ */
+export function assertFairWindows(state: { slack: bigint; collectWindow: bigint }): void {
+  if (state.collectWindow < MIN_COLLECT_WINDOW) throw new Error("This board leaves contributors too little time to claim a reward.");
+  if (state.slack !== SLACK) throw new Error("This board's time limits aren't the ones this app uses.");
+}
+
 /** The contract's cap on every window. */
 export const MAX_WINDOW = 365n * 86_400n;
 
@@ -90,7 +104,7 @@ const TEMPLATE: Template<Ledger> = {
 
 /** Join by address, reusing this browser's private state for it when there is one (as joinPrivateBounties does). */
 export async function joinWork(providers: WorkProviders, address: ContractAddress): Promise<WorkContract> {
-  await assertSafeBoard(providers, CompiledWorkContract, address, TEMPLATE);
+  assertFairWindows(await assertSafeBoard(providers, CompiledWorkContract, address, TEMPLATE));
   const stored = await providers.privateStateProvider.forContract(address).get(PRIVATE_STATE_ID);
   const found = await findDeployedContract(providers, {
     compiledContract: CompiledWorkContract,
@@ -325,8 +339,8 @@ export const reject = (c: WorkContract, v: WorkView, now: bigint) =>
   c.callTx.reject(v.id, v.terms.hasArbiter ? windowEnd(v.terms.appealWindow, now) : 0n);
 export const overturn = (c: WorkContract, v: WorkView) => c.callTx.overturn(v.id);
 export const reopen = (c: WorkContract, v: WorkView) => c.callTx.reopen(v.id);
-/** Pays the reward to `to`, the contributor's wallet. */
-export const collect = (c: WorkContract, v: WorkView, to: UserAddressValue) => c.callTx.collect(v.id, to);
+/** Pays the reward to `to`, the contributor's wallet. Sent again if it doesn't land: the contract pays once. */
+export const collect = (c: WorkContract, v: WorkView, to: UserAddressValue) => retryRefused(() => c.callTx.collect(v.id, to));
 /** Anyone can send it; the NIGHT only goes back to the poster's wallet. */
 export const refundWork = (c: WorkContract, v: WorkView) => c.callTx.refund(v.id);
 
@@ -337,7 +351,9 @@ export async function submitWork(contract: WorkContract, providers: WorkProvider
   if (!base) throw new Error("No private state for this contract: rejoin it first.");
   await providers.privateStateProvider.forContract(address).set(PRIVATE_STATE_ID, { ...base, answer });
   try {
-    return await contract.callTx.submit(v.id, windowEnd(v.terms.reviewWindow, now));
+    // Sent again if it doesn't land, with a review window counted from then.
+    const started = Date.now();
+    return await retryRefused(() => contract.callTx.submit(v.id, windowEnd(v.terms.reviewWindow, now + BigInt(Math.floor((Date.now() - started) / 1000)))));
   } finally {
     await providers.privateStateProvider.forContract(address).set(PRIVATE_STATE_ID, { ...base, answer: NO_ANSWER });
   }

@@ -151,8 +151,8 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
 
 /** Whether anything could have been spent, from how far the call got. */
 function failedNote(phase: TxPhase, label: string): string {
-  if (phase === "confirming") return "It was sent, but the page couldn't see it land. Check the board before retrying.";
-  if (phase === "sending") return "It may or may not have been sent. Check the board before retrying.";
+  if (phase === "confirming") return "It was sent, but the page couldn't see it land. Check the board before trying again.";
+  if (phase === "sending") return "It may or may not have been sent. Check the board before trying again.";
   if (label === "Submitting answer") return "Your answer wasn't sent. If your commitment went in, a retry uses it again.";
   return "Nothing was sent, so nothing was spent.";
 }

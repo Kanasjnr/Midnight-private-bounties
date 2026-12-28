@@ -18,6 +18,7 @@ import { map, type Observable } from "rxjs";
 import * as Factor from "../../../contract/managed/bounty_factor/contract/index.js";
 import * as Signed from "../../../contract/managed/bounty_signed_record/contract/index.js";
 import { assertSafeBoard, deployImmutable, type Template as BoardTemplate } from "../../../contract/deploy.js";
+import { retryRefused } from "../../../contract/retry.js";
 import { cleanTitle } from "~/lib/sanitize";
 import { posterKeyFor } from "../../../contract/keys.js";
 import { signRecord } from "../../../contract/signing.js";
@@ -416,7 +417,13 @@ export async function submitTemplate(
   if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
   await write({ ...now, answer, signature });
   try {
-    return await submit();
+    return await retryRefused(submit, undefined, async () => {
+      const latest = await providers.publicDataProvider.queryContractState(address);
+      if (latest === null) return false;
+      // Both contracts keep a bounty's status the same way, but not the rest of it.
+      const { bounties } = (v.template === "factor" ? Factor : Signed).ledger(contractStateData(latest));
+      return bounties.lookup(v.id).status !== Status.OPEN;
+    });
   } finally {
     await write({ ...now, answer: NO_ANSWER, signature: NO_SIGNATURE });
   }

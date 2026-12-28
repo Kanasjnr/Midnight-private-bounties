@@ -152,7 +152,7 @@ function PostForm() {
       "Posting bounty",
       cleanTitle(title),
       async () => postNewBounty(contract, providers, address, { title, details, answer, reward: parsedReward, deadline, postedAt, refundTo: await payTo() }),
-      { href: (r) => href({ name: "bounty", address, id: toHex(r.id) }) },
+      { once: true, href: (r) => href({ name: "bounty", address, id: toHex(r.id) }) },
     );
     if (out) {
       setAnswer("");

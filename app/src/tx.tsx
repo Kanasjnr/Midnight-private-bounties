@@ -7,8 +7,9 @@
 // wraps those providers so each step reports itself, which is how the tray
 // knows a call is proving, waiting on the wallet or waiting for a block.
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
-import type { MidnightProvider, ProofProvider, WalletProvider } from "@midnightntwrk/midnight-js-types";
+import type { MidnightProvider, ProofProvider, PublicDataProvider, WalletProvider } from "@midnightntwrk/midnight-js-types";
 import { errorMessage } from "@/lib/errors";
+import { NOT_SEEN } from "../../contract/retry.js";
 
 export const PHASES = ["preparing", "proving", "wallet", "sending", "confirming"] as const;
 /**
@@ -36,7 +37,7 @@ export interface TxEntry {
 interface TxContextValue {
   entries: TxEntry[];
   /** Runs `fn` as a tracked transaction; resolves to its result, or rethrows its error. */
-  track: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: () => void }) => Promise<T>;
+  track: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: () => void; /** Repeating it after it was sent could do it twice. */ once?: boolean }) => Promise<T>;
   /** Called by instrumented providers as the running call moves on. */
   report: (phase: TxPhase) => void;
   dismiss: (id: number) => void;
@@ -48,6 +49,8 @@ export function TxProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<TxEntry[]>([]);
   const current = useRef<number | null>(null);
   const nextId = useRef(1);
+  /** True once the running call has gone out to the network. */
+  const sent = useRef(false);
 
   const patch = useCallback((id: number, change: Partial<TxEntry>) => {
     setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, ...change } : e)));
@@ -55,6 +58,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
 
   const report = useCallback(
     (phase: TxPhase) => {
+      if (phase === "sending") sent.current = true;
       if (current.current !== null) patch(current.current, { phase });
     },
     [patch],
@@ -65,6 +69,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
       const id = nextId.current++;
       current.current = id;
       providerFailure = null;
+      sent.current = false;
       // Newest first, and keep the tray short.
       setEntries((prev) => [
         { id, label, subject, phase: "preparing", state: "running", startedAt: Date.now() },
@@ -76,7 +81,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
         return result;
       } catch (raw: unknown) {
         const err = withReason(raw);
-        patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.retry });
+        patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.once && sent.current ? undefined : opts?.retry });
         throw err;
       } finally {
         if (current.current === id) current.current = null;
@@ -101,6 +106,7 @@ interface Steps {
   proofProvider: ProofProvider;
   walletProvider: WalletProvider;
   midnightProvider: MidnightProvider;
+  publicDataProvider?: PublicDataProvider;
 }
 
 // Midnight.js replaces a provider's error with one that leaves out the reason,
@@ -121,6 +127,21 @@ function keepReason<T>(what: string, call: Promise<T>): Promise<T> {
 const SETTLE_EVERY_MS = 4_000;
 const SETTLE_FOR_MS = 180_000;
 const stillPending = (err: unknown) => /already pending/i.test(errorMessage(err, ""));
+
+/** How long a sent transaction gets to show up. Midnight.js would wait forever for one the network dropped. */
+const LAND_MS = 180_000;
+
+/** The same provider, giving up on a transaction that never shows up. */
+function boundedWait(p: PublicDataProvider): PublicDataProvider {
+  // The provider is a class instance, so inherit from it: a spread would lose its methods.
+  const bounded = Object.create(p) as PublicDataProvider;
+  bounded.watchForTxData = (txId, options) =>
+    p.watchForTxData(txId, { maxWaitMs: LAND_MS, ...options }).catch((err: unknown) => {
+      if (/watchForTxData found nothing/.test(errorMessage(err, ""))) throw new Error(NOT_SEEN, { cause: err });
+      throw err;
+    });
+  return bounded;
+}
 
 async function onceSettled<T>(ask: () => Promise<T>, onWait: () => void): Promise<T> {
   const until = Date.now() + SETTLE_FOR_MS;
@@ -150,10 +171,12 @@ export function withReason(err: unknown): unknown {
 export function instrument<P extends Steps>(p: P, report: (phase: TxPhase) => void): P {
   return {
     ...p,
+    ...(p.publicDataProvider ? { publicDataProvider: boundedWait(p.publicDataProvider) } : {}),
     proofProvider: {
       ...p.proofProvider,
       proveTx: (...args: Parameters<ProofProvider["proveTx"]>) => {
         report("proving");
+        providerFailure = null; // an earlier try's, if this is a resend
         return keepReason("The proof couldn't be made", p.proofProvider.proveTx(...args));
       },
     },

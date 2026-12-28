@@ -337,6 +337,26 @@ describe('bounty_preimage (in memory)', () => {
       f.sim.priced(pending)(f.sim.snapshot());
     });
 
+    it('a poster can stop a pending submit by growing the board, but it lands when sent again, before their copy is usable (fourth audit, H1)', async () => {
+      const f = await setup();
+      const { id } = await f.post();
+      const usableAt = await f.commit(id);
+      const ready = f.sim.snapshot();
+      f.sim.time = usableAt;
+      await f.asSolver().call('submit', id, SOLVER, usableAt);
+      const pending = f.sim.lastTranscript();
+      f.sim.restore(ready);
+      const check = f.sim.priced(pending);
+      check(ready);
+      // The poster has read the answer: filler, then their own commitment to it.
+      for (let i = 0; i < 6; i++) await f.commit(id, f.answer, rand32(), usableAt);
+      const copyUsableAt = await f.commit(id, f.answer, f.posterSk, usableAt);
+      expect(() => check(f.sim.snapshot())).toThrow(/ran out of gas budget/);
+      f.sim.time = copyUsableAt - 1n;
+      await f.asSolver().call('submit', id, SOLVER, usableAt);
+      expect(f.sim.night().paid).toEqual([{ to: Buffer.from(SOLVER.bytes).toString('hex'), amount: REWARD }]);
+    });
+
     it('needs the full delay, whatever time is claimed', async () => {
       const f = await setup();
       const { id } = await f.post();

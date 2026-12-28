@@ -94,7 +94,7 @@ export interface Session {
   read: ReturnType<typeof useLocalSet>;
   solvedHere: ReturnType<typeof useLocalSet>;
   /** One transaction at a time, shown in the tray. Resolves to null when it failed. */
-  run: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: false }) => Promise<T | null>;
+  run: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: false; once?: boolean }) => Promise<T | null>;
   /** The board's reviewed-work contract, if it has one. */
   work: WorkSession;
   /** The board's factor and signed-record contracts, if it has them. */
@@ -272,7 +272,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const box: { value?: Awaited<ReturnType<typeof fn>> } = {};
     const retry = () => void run(label, subject, fn, opts);
     const ok = await deployment.run(label, async () => {
-      box.value = await tx.track(label, subject, fn, { href: opts?.href, retry: opts?.retry === false ? undefined : retry });
+      box.value = await tx.track(label, subject, fn, { href: opts?.href, once: opts?.once, retry: opts?.retry === false ? undefined : retry });
     });
     // A call moves tokens, so read the balances again now.
     polls.balances.refresh();

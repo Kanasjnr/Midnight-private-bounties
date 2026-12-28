@@ -41,7 +41,7 @@ const REWARD = STAR / 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
-// Short, to keep the run short; a real board needs minutes (the app uses two).
+// Short, to keep the run short; a real board needs minutes (the app uses ten).
 const COMMIT_DELAY = 5n;
 // How long a commit gets to be proved and land before its delay must start.
 const COMMIT_LANDING = 180n;

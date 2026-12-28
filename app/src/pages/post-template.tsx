@@ -78,6 +78,7 @@ export function TemplatePostForm({ t }: { t: Template }) {
     if (!slot.contract || !slot.providers || !slot.address || error) return;
     const address = slot.address;
     const out = await run("Posting bounty", shownTitle, async () => postTemplate(t, slot.contract!, slot.providers!, address, input, await payTo()), {
+      once: true,
       href: (r) => href({ name: "bounty", address, id: toHex(r.id) }),
     });
     if (out) go({ name: "bounty", address, id: toHex(out.id) });
