@@ -8,7 +8,7 @@ export type Route =
   | { name: "board" }
   | { name: "mine" }
   | { name: "setup" }
-  /** The board's contracts, test tokens, invites and proofs. */
+  /** The board's contracts, invites and proofs. */
   | { name: "settings" }
   | { name: "issue" }
   | { name: "backup" }

@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { useMidnightProviders } from "@/providers/midnight-providers";
+import { clockTime } from "~/lib/format";
 import { clockStore, useStore } from "~/lib/store";
 import { PHASES, useTx, type TxEntry, type TxPhase } from "~/tx";
 import { Button, cx, Dot } from "~/components/ui";
@@ -22,8 +23,10 @@ function phaseText(phase: TxPhase, wallet: boolean): string {
       return "sending to the network";
     case "confirming":
       return "waiting for a block";
+    case "resending":
+      return "it didn't land, so it's being sent again; approve it in your wallet when it asks";
     case "waiting":
-      return "committed to your answer; submitting it in a few minutes";
+      return "committed to your answer; keep this tab open until you approve the second step";
   }
 }
 
@@ -41,6 +44,22 @@ function Elapsed({ from, to }: { from: number; to?: number }) {
 
 function Ticking({ from }: { from: number }) {
   return <>{clock(useStore(ticker) - from)}</>;
+}
+
+/** When the second step comes, and a countdown to it. */
+function Until({ at }: { at: number }) {
+  const left = at - useStore(ticker);
+  return (
+    <span className="text-[13px] text-fg-2">
+      Next approval at {clockTime(BigInt(Math.ceil(at / 1000)))}
+      {left > 0 && (
+        <>
+          {" "}
+          · <span className="font-mono">{clock(left)}</span>
+        </>
+      )}
+    </span>
+  );
 }
 
 export function Tray() {
@@ -98,7 +117,7 @@ export function Tray() {
 }
 
 function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss: () => void }) {
-  const step = e.phase === "waiting" ? PHASES.length : PHASES.indexOf(e.phase === "settling" ? "wallet" : e.phase);
+  const step = e.phase === "waiting" ? PHASES.length : PHASES.indexOf(e.phase === "settling" ? "wallet" : e.phase === "resending" ? "preparing" : e.phase);
   return (
     <li className="flex flex-col gap-2 border-b border-line-soft px-4 py-3 last:border-b-0">
       <div className="flex items-start gap-3">
@@ -125,6 +144,7 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
             {e.phase === "waiting" ? "" : `Step ${step + 1} of ${PHASES.length} · `}
             {phaseText(e.phase, wallet)}
           </span>
+          {e.phase === "waiting" && e.until !== undefined && <Until at={e.until} />}
         </>
       )}
       {e.state === "failed" && (
@@ -151,8 +171,8 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
 
 /** Whether anything could have been spent, from how far the call got. */
 function failedNote(phase: TxPhase, label: string): string {
-  if (phase === "confirming") return "It was sent, but the page couldn't see it land. Check the board before retrying.";
-  if (phase === "sending") return "It may or may not have been sent. Check the board before retrying.";
+  if (phase === "confirming") return "It was sent, but the page couldn't see it land. Check the board before trying again.";
+  if (phase === "sending") return "It may or may not have been sent. Check the board before trying again.";
   if (label === "Submitting answer") return "Your answer wasn't sent. If your commitment went in, a retry uses it again.";
   return "Nothing was sent, so nothing was spent.";
 }
@@ -161,9 +181,8 @@ function doneLabel(label: string): string {
   const done: Record<string, string> = {
     "Posting bounty": "Bounty posted",
     "Submitting answer": "Answer submitted, reward paid",
-    "Claiming refund": "Refund claimed",
-    "Minting test tokens": "Test tokens minted",
-    "Deploying the test token": "Test token deployed",
+    "Refunding the reward": "Reward refunded",
+    "Claiming the reward": "Reward sent to your wallet",
     "Starting a board": "Board started",
   };
   return done[label] ?? `${label}: done`;

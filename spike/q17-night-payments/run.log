@@ -1,0 +1,20 @@
+[08:48:45.797] INFO : Q17 contract a3438cd0d8c3b6b3e74b929a048d465dc842c246e0619a53a824a72bfb4a2bb9; alice 250000000000000, bob 250000000000000
+[08:49:08.897] INFO : Q17 post (alice): 23.088s, tx 000fc714fb6e04050ae3960d070deaea4bb6c23164dd29c9ff64d722d39b18d701, block 34
+[08:49:08.919] INFO : Q17 contract holds [{"balance":"100000000","tokenType":"0000000000000000000000000000000000000000000000000000000000000000"}]
+[08:49:38.581] INFO : Q17 solve (bob): 29.244s, tx 008bb9c1ca8ff054f01b7824cda38931b67e210e9ecbe5217ba0d121bf4049355f, block 39
+[08:49:38.736] INFO : Q17 public outputs of solve: {"created":[{"owner":"mn_addr_undeployed1gkasr3z3vwyscy2jpp53nzr37v7n4r3lsfgj6v5g584dakjzt0xqun4d4r","intentHash":"ad4487a7aec480436677b18fdcdb347690b8df8f5f542433a8e01c5295657f80","tokenType":"0000000000000000000000000000000000000000000000000000000000000000","value":"100000000"}],"spent":[]}
+[08:50:14.782] INFO : Q17 post (alice): 36.012s, tx 00a58423cf610ea8e846366c7e9ce4c639f30801dbdbd262fc740e6cbb1289c585, block 45
+[08:50:44.357] INFO : Q17 approve (alice): 29.492s, tx 0026ee9d2875df1c9daaa75d0b2bd54cee18392150b7c9f02ff16a8721da91ef83, block 50
+[08:51:13.749] INFO : Q17 claim (bob): 29.381s, tx 00246a28ed459dc4d86bcf48ee598748804cd8337c533c4594c6492fea2e3a3f6a, block 55
+[08:51:38.025] INFO : Q17 post (alice): 24.261s, tx 006f68e3500c9043ab71e6d011d994c319719cd56cb7408f3a532e9d04955b32ce, block 59
+[08:52:27.734] INFO : Q17 post (alice): 49.7s, tx 0001edcf6bbb3eba88da47adaa508ed76c9b2d5e941d87ac91a0066bc16776e3be, block 67
+[08:53:39.026] INFO : Q17 refund (alice): 33.877s, tx 002f2b0a2681916438b3696c3fac19cff7253443582428ffb071dfa90796da7cb0, block 79
+[08:53:39.027] INFO : Q17 losing refund: submitTx rejected the transaction (circuit 'refund'). The provider's own failure is on `cause`, with its message redacted of anything that could carry transaction or witness material; read the provider's own logs for the unredacted detail. | cause: (FiberFailure) SubmissionError: Transaction submission error | cause: SubmissionError: Transaction submission error | cause: SubmissionError: Transaction submission failed | cause: RpcError: 1010: Invalid Transaction: Custom error: 104
+[08:53:39.094] INFO : Q17 contract holds [{"balance":"40000000","tokenType":"0000000000000000000000000000000000000000000000000000000000000000"}]
+      Tests  4 passed 
+exit 0
+[08:55:06.951] INFO : Q17 contract 56f60072655256feb2be7f4c2a793c683bfa560ead499e4f9e431a154dd029d5; alice 249999610000000, bob 250000350000000
+[08:55:44.916] INFO : Q17 post (alice): 37.921s, tx 00b42c02865c7cd773448c95c442cfc4d62af3d74eea4b8838de7fcf4f0bf8ce21, block 100
+[08:56:56.328] INFO : Q17 refund (bob): 22.726s, tx 008f3fa572c75e54f206a1ef7b6e9ea6411fc57c57b9098ed28165b97857c22bda, block 112
+      Tests  2 passed | 3 skipped 
+exit 0

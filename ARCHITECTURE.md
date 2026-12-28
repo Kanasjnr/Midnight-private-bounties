@@ -1,9 +1,10 @@
 # Private Bounties on Midnight: Architecture
 
-**Status:** draft v0.11, 2026-12-27. Section 22 reviews what still holds after the December
+**Status:** draft v0.13, 2026-12-28. Rewards are now paid in **NIGHT**, straight to the earner's wallet (sections 9
+and 23). The first design, with shielded payouts, is kept in `private-payout/`. Section 22 reviews what still holds after the December
 releases, and what to change before this becomes examples. Updated with the spike results (Q1 to Q12 are answered or
 decided; Q6 needs repeating on the current version), the fixes from the first security audit
-([report](docs/security-audit.md)), the second ([report](docs/security-audit-2.md)) and the third ([report](docs/security-audit-3.md)), a title and question for every bounty (section 7), and a
+([report](docs/security-audit.md)), the second ([report](docs/security-audit-2.md)), the third ([report](docs/security-audit-3.md)), the fourth ([report](docs/security-audit-4.md)) and the fifth ([report](docs/security-audit-5.md)), a title and question for every bounty (section 7), and a
 second mode, **reviewed work**, for bounties a person has to judge (section 5; spike Q13 passed in
 memory). Anything still marked 🔬 is unproven. Code blocks
 are **pseudocode, not Compact**. Midnight-specific facts were first checked against the Compact
@@ -18,19 +19,20 @@ Someone posts a **reward** and a **checker**. A solver proves, in zero knowledge
 answer passes the checker. In the **same transaction**, the contract:
 
 - stores the answer **encrypted to the poster's key**;
-- pays the reward to the solver as a **shielded coin**.
+- pays the reward, in **NIGHT**, straight to the solver's wallet.
 
 Only the poster can read the answer, and the poster can't avoid paying, because payment and
 delivery are one atomic step. If nobody solves the bounty by the deadline, the poster takes the
-reward back.
+reward back. Payments in NIGHT are public: anyone can see the wallets and the amount. What stays
+private is the answer.
 
 Researchers call this **zero-knowledge contingent payment (ZKCP)**. It has been studied since 2016,
 but nobody runs it in production. Midnight can do what earlier designs couldn't: verify the
-checker, the key exchange and the encryption **inside one proof**, and settle with shielded tokens.
+checker, the key exchange and the encryption **inside one proof**, and settle in the same transaction.
 
 Most real bounties are for work a person has to judge: build a tool, write a guide, host a
 workshop. No circuit can check those, so a second mode, **reviewed work**, keeps what Midnight
-adds (the reward locked up front, a private delivery, an unlinkable payout) and replaces the
+adds (the reward locked up front, a private delivery, a payout nobody can block) and replaces the
 proof of correctness with the poster's approval, a review clock and an optional arbiter
 (section 5).
 
@@ -55,7 +57,8 @@ Diffie-Hellman key exchange on the Jubjub curve, and the proof shows it was done
 **Non-goals (v1)**
 - Large files. Payloads are a few hundred bytes: answers, records and credentials.
 - Arbitrary checkers. Every checker is a Compact circuit, so v1 ships three templates.
-- Real-value payments. The demo pays with a test token the app mints itself.
+- Real-value payments. Rewards are NIGHT on the test networks, where it has no value.
+- Hiding who gets paid. Payments in NIGHT are public; `private-payout/` keeps the version that hides them (section 9).
 - Dispute resolution beyond reviewed work's optional arbiter, who can only overturn a
   rejection. Reputation.
 
@@ -81,7 +84,7 @@ Diffie-Hellman key exchange on the Jubjub curve, and the proof shows it was done
 | Order | Reward first, then answers compete | Reward first, then claim, deliver, review, collect | Seller lists with proof, buyer pays, seller claims |
 | Reward or price | **Public**: it's advertised to attract solvers | **Public**, as in the open bounty | **Private**: committed, never in public state 🔬 |
 | Key handling | Solver encrypts straight to the poster's key | Contributor encrypts the submission to the poster's key; no checker | Seller commits to key k at listing, then wraps k for the buyer at claim |
-| Transactions for the solver or contributor | One: `submit` brings the solver's own coin in the same transaction (Q3, verified) | Three: claim (or apply), submit, collect | List + claim |
+| Transactions for the solver or contributor | Two for `preimage` and `factor`: commit, then submit. One for `signed_record` | Three: claim (or apply), submit, collect | List + claim |
 | Example use | "Factor N", "find the preimage", "a signed record with income ≥ X" | "Build a tool", "write a guide", "host a workshop" | Sell a verified fact to one lender |
 
 v1 builds the open bounty. Reviewed work comes next: spike Q13 ran its contract in memory, and the template `bounty_reviewed_work` is built and passes its simulator and devnet tests. The private offer
@@ -109,7 +112,7 @@ stateDiagram-v2
   SUBMITTED --> OPEN: reject, if there is no arbiter
   REJECTED --> APPROVED: overturn (arbiter only)
   REJECTED --> OPEN: reopen, once the appeal window has passed
-  APPROVED --> PAID: collect (the contributor's fresh coin merged first)
+  APPROVED --> PAID: collect (NIGHT to the wallet the contributor names)
   OPEN --> REFUNDED: refund, after the final deadline
   PAID --> [*]
   REFUNDED --> [*]
@@ -120,15 +123,15 @@ Submitted or approved work is refundable only once the collect-by time has passe
 
 | Piece | Proposal |
 |---|---|
-| Contributor identity | A per-bounty pseudonym from the contributor's own secret, as for posters. Nothing on chain links a contributor's bounties |
+| Contributor identity | A per-bounty pseudonym from the contributor's own secret, as for posters. It doesn't hide their wallet: claiming to the same wallet links the bounties it was paid for |
 | Contributor profile | Off chain: a name and linked accounts. Each application chooses who sees it: the poster only (default, encrypted in the application), everyone once assigned, or nobody. GitHub is verified by a signed statement in a public gist, checked in the browser; other accounts show as unverified |
-| Poster identity | Anonymous by default, or a verified organization name, so contributors know who is paying. How the name is verified is open 🔬 |
+| Poster identity | Their wallet address, which is public, or a verified organization name, so contributors know who is paying. How the name is verified is open 🔬 |
 | Applications | **Decided (2026-11-03): application codes, off chain.** In applicant mode, the app turns an applicant's per-bounty pseudonym, a short plan and an optional profile into a code encrypted to the poster's key for that bounty. The applicant sends it however they like (Discord, GitHub, email), and the poster pastes it into the app to read it and `assign`. The key is the template's pure `applicationKey`: the same key exchange as a submission, bound to the bounty and to "application", so it never equals a submission's key. The app derives an AES-GCM key from it. No contract circuit, no fees, no server; the cost is that applications aren't listed on the board. **Updated the same day (Q15):** the app now also sends the code to the bounty's inbox on the Nostr relays, so it appears on the poster's page without copying; pasting a code still works when relays are down. The applicant's key in the code is their per-bounty contact key (from their identity secret), so the code also opens the chat |
 | Windows | Compact has no clock value, only comparisons with block time. Whoever sets a window end passes it as an argument, and the circuit checks it lies between `now + window − slack` and `now + window`: `blockTimeGte(end − window)` and `blockTimeLt(end − window + slack)`. The check has to be two-sided, because the poster sets deliver-by and appeal-by and the contributor sets review-by, and each could cut the other's window short. `slack` is fixed per deployment, at most a day, and must cover the time a call takes to land: up to 2.5 minutes in Q6. Whoever sets an end can cut up to `slack` from the window, so every window must be at least twice `slack` (third audit, M1). **On a devnet (2026-11-02)** the template's tests ran with 15 minutes and window ends a minute short of `now + window`, and every window check held against real block timestamps; calls took 24 to 67 s to land |
 | Claims | `claim` (first to claim) and `assign` (the poster picks an applicant's pseudonym) set deliver-by. Claims close once a full delivery window no longer fits before the final deadline, which the post form should show. `reopen` is its own circuit: anyone can call it on an assignment or a rejection whose window has passed |
 | Review clock | `submit` sets review-by. The poster can approve or reject until then, and neither works later. After it, `collect` works without an approval |
 | Submission | A link, encrypted to the poster with the existing key exchange and keystream. The four field elements hold about 124 bytes, enough for a link; notes go in messages |
-| Payout | `approve` only changes the status. The contributor's `collect` receives a fresh coin of their own (it may be worth zero) and merges it first, as `submit` does (Q3), and pays reward plus coin to the caller. **Passed the Q2 leak checks on a devnet (2026-11-02):** the keys, the submitted link, the contributor's coin nonce, the payout nonce and both wallets' coin keys are not in public state, and the payout's nonce isn't the escrow coin's |
+| Payout | `approve` moves no money. The contributor then calls `collect`, naming the wallet to pay, and the contract sends the reward there. A separate step, so the contributor chooses the wallet and it works the same when the poster never reviews. In `private-payout/` the contributor's fresh coin is merged first instead, which passed the Q2 leak checks on a devnet (2026-11-02) |
 | Arbiter | Optional, named at post time, with the same id on every bounty because it's a known party. Its only power is to overturn a rejection within the appeal window. Without an arbiter, a rejection reopens the work at once |
 | Locked rewards | Submitted work can't be refunded, so a contributor who submits and never collects leaves the reward locked for good. **Built:** each deployment sets a `collectWindow`. The contributor must collect before `until + collectWindow` (review-by, or appeal-by after an overturn), and after that the poster can `refund` submitted or approved work. The delivery, review and appeal windows are capped at a year. Since 2026-12-27 the constructor also requires `collectWindow` and `slack` to be above zero, with `collectWindow` at most a year and `slack` at most a day, so these times can't overflow (section 22, F2) |
 | Squatting | In first-to-claim mode, one person can claim, let the window run out, and claim again, keeping a bounty blocked for one fee per window. **Decided (2026-11-01):** no claim deposit, so contributors never need tokens up front. Instead, applicant mode, where the poster picks, is the default, and first to claim is an option for small, well-defined tasks. In first-to-claim mode the poster can also `release` an assignment while nothing has been submitted. Since the third audit (M2) that is notice, not an instant release: it always leaves at least `slack`, after which anyone can `reopen` the work. The notice has its own ledger entry, so it can't invalidate a `submit` that was already proved. An instant release let a poster read a pending delivery and drop the claim before it landed. `release` is poster only, first-to-claim only, and only while the work is assigned |
@@ -156,7 +159,7 @@ devnet. Module file names use underscores because a module's name must be an ide
 ```
 private-bounties/
 ├── contract/
-│   ├── escrow.compact            module: receiveFresh, payMerged
+│   ├── night_escrow.compact      module: take, pay (rewards held in NIGHT)
 │   ├── deadline.compact          module: assertOpen, assertExpired
 │   ├── ecdh.compact              module: publicKey, sharedKey
 │   ├── stream_cipher.compact     module: keystream, encrypt4, decrypt4
@@ -167,11 +170,11 @@ private-bounties/
 │   ├── bounty_signed_record.compact  template contract (built)
 │   ├── bounty_reviewed_work.compact  template contract (built): reviewed work, section 5
 │   ├── schnorr.compact           module from zk-loan: in-circuit Schnorr verification
-│   ├── test_token.compact        test-only reward token
 │   ├── witnesses.ts              one generic set of witnesses for every template
 │   ├── deploy.ts                 deploys a board nobody can change, and checks one before joining
 │   ├── signing.ts                off-chain Schnorr signing, for issuers of signed records
 │   └── index.ts
+├── private-payout/  the same contracts with shielded rewards and unlinkable payouts, plus their tests
 ├── src/          API layer, providers, simulator and integration tests
 ├── ui/           plain browser page, generated from midnight-examples templates/ui
 ├── app/          the product frontend (Midnight design), reusing ui/'s wallet, providers and api file
@@ -190,10 +193,10 @@ time. One template contract hosts **many** bounties, each with its own public pa
 shared logic lives in modules imported with `import "<file>" prefix X_;`, which is how zk-loan
 pulls in its Schnorr module.
 
-![Contract modules: three template contracts importing shared escrow, deadline, ECDH, stream-cipher and pseudonym modules, and preimage and factor importing commitment](docs/images/contract-modules.svg)
+![Contract modules: three template contracts importing shared night_escrow, deadline, ECDH, stream-cipher and pseudonym modules, and preimage and factor importing commitment](docs/images/contract-modules.svg)
 
-Ledger 9 has cross-contract calls, but this design doesn't need them. The test token is an
-ordinary shielded coin, and a template contract only checks its color.
+Ledger 9 has cross-contract calls, but this design doesn't need them. Rewards are NIGHT, which any contract can
+hold and pay.
 
 ### Ledger state (pseudocode)
 
@@ -201,15 +204,15 @@ ordinary shielded coin, and a template contract only checks its color.
 bounties:   Map<BountyId, {
               poster:   Bytes<32>       // per-bounty pseudonym, not the wallet
               posterPk: JubjubPoint     // poster's encryption key, b·G
+              reward:   Uint<128>       // in STAR, 10^6 to a NIGHT
+              refundTo: UserAddress     // the poster's wallet, the only place a refund can go
               params:   CheckerParams   // template-specific, public
               deadline: Uint<64>        // block time, seconds since the Unix epoch (Q7)
               status:   OPEN | SOLVED | REFUNDED }>
-escrows:    Map<BountyId, QualifiedShieldedCoinInfo>   // v1: public, a fresh coin, via insertCoin
 deliveries: Map<BountyId, { E: JubjubPoint, c: Vector<N, Field> }>
 commitments: Set<{ digest: Field, usableAt: Uint<64> }>  // preimage and factor: answers committed to
 listings:   Map<BountyId, { title: Opaque<"string">, details: Opaque<"string">,
-                            reward: Uint<128>, postedAt: Uint<64> }>
-rewardColor: sealed Bytes<32>                          // accepted reward token, set at deploy
+                            postedAt: Uint<64> }>
 minReward:   sealed Uint<128>                          // smallest reward, set at deploy
 minWindow:   sealed Uint<64>                           // shortest time a bounty stays open, set at deploy
 commitDelay: sealed Uint<64>                           // preimage and factor: how long a commitment must age
@@ -227,7 +230,7 @@ character is public and paid for in the transaction.
 Listings are permanent, so each deployment sets a **minimum reward** and a **minimum open
 window**. `postBounty` checks the reward is at least `minReward`, and the deadline at least
 `minWindow` after the post time. A spam post then locks capital for the window, not only fees
-(second audit, L1). The UI deploys with a minimum of 10 and 30 minutes. A deadline can be at most two
+(second audit, L1). The UI deploys with a minimum of 10 NIGHT and 30 minutes. A deadline can be at most two
 years away, so a units mistake can't lock a reward for good (third audit, L2).
 
 **Commit, wait, submit.** A pending submission is encrypted to the poster, so the poster can read it
@@ -236,14 +239,21 @@ solver therefore commits to the answer first. The digest covers the answer, the 
 secret key, so it shows neither the answer nor the bounty. The solver names the time it becomes usable, at
 least `commitDelay` ahead, and `submit` checks the entry and that block time has passed it. A poster who
 learns the answer from the submission is a full delay behind. The delay has to be longer than a submission
-takes to land; the app uses 120 seconds and refuses a board with less. It
-allows five more minutes for the commitment itself to land, so a solve takes about seven minutes, and it won't
-start a submission with less than five minutes left. `signed_record` doesn't need it: the
+takes to land, with room to send it again. The app uses 10 minutes, and neither posts nor solves on a board with
+less, though it still opens one for a refund. It allows five more minutes for the commitment itself to land, so a
+solve takes about 15 minutes, and it won't start a submission with less than ten minutes left. `signed_record` doesn't need it: the
 issuer's signature is never disclosed, so a copied record can't be submitted.
 
-The listing also keeps the **reward** and the **post time**, so the board can show what a solved
-or refunded bounty paid, and when it was posted, from current state alone (Q14). The reward is
-the escrowed coin's value; the escrow entry itself is deleted on payout. The post time is
+**Room in the cost limit.** A transaction declares the most it may cost, by default its cost when it was made plus 20%,
+and is refused above that. On a small board a few new entries are enough, so a poster could read a pending answer and
+then stop it, and every resend, from landing (fourth and fifth audits, H1). The app therefore raises the limit of
+`commit`, `submit` and `collect` before proving (`contract/room.ts`): twice the time and 3,000 more bytes, then 8,000 on a
+resend. The fee follows the declared limit, not the real cost, which is why the first try asks for less: a submission paid
+0.26 DUST by default, 1.05 with this room and 2.27 with a resend's. This is the
+client's job: the contract can't set it, so any other client has to do the same.
+
+The bounty record keeps the **reward** and the listing the **post time**, so the board can show what a solved
+or refunded bounty paid, and when it was posted, from current state alone (Q14). The post time is
 passed by the poster and checked against block time with `Deadline_assertRecent`: it must lie
 between 15 minutes before the block time and the block time, which leaves room for proving,
 approval and landing (Q6 took up to 2.5 minutes). The UI passes its clock minus a minute, so a
@@ -259,12 +269,15 @@ and `threshold: Uint<64>`. In every template the payload is four field elements
 
 | Circuit | Caller | What the proof shows | Public effects |
 |---|---|---|---|
-| `postBounty` | Poster | The bounty ID comes from a secret salt and the poster's identity secret; the poster pseudonym comes from that secret and the ID; the reward is at least `minReward` and the deadline at least `minWindow` after the post time; the coin has the reward color and a non-zero value; the deadline is still ahead; the poster's key (and in signed-record, the issuer's) is on the curve, in the prime-order subgroup and not the identity; the post time is within 15 minutes before the block time | Bounty record, escrow coin, and a listing: title, question, reward, post time |
+| `postBounty` | Poster | The bounty ID comes from a secret salt and the poster's identity secret; the poster pseudonym comes from that secret and the ID; the reward is at least `minReward` and the deadline at least `minWindow` after the post time; the deadline is still ahead; the poster's key (and in signed-record, the issuer's) is on the curve, in the prime-order subgroup and not the identity; the post time is within 15 minutes before the block time | The reward, in NIGHT, into the contract. Bounty record with the reward and refund wallet, and a listing: title, question, post time |
 | `commit` (preimage, factor) | Solver | The commitment becomes usable at least `commitDelay` from now | One entry: a digest and a time. Not which bounty it's for |
-| `submit` | Solver | In preimage and factor, the answer was committed to and the commitment is old enough. Checker passes, ECDH is correct, c encrypts the answer, before the deadline. Receives the solver's fresh coin, which may be worth zero, and merges it first | `E`, `c`, status `SOLVED`, one shielded payout: reward plus the solver's coin |
-| `refund` | Poster | Pseudonym matches; deadline passed; still `OPEN`. Receives the poster's fresh coin, which may be worth zero, and merges it first | Status `REFUNDED`, one shielded payout: reward plus the poster's coin |
+| `submit` | Solver | In preimage and factor, the answer was committed to and the commitment is old enough. Checker passes, ECDH is correct, c encrypts the answer, before the deadline | `E`, `c`, status `SOLVED`, and the reward in NIGHT to the wallet the solver named |
+| `refund` | Anyone | Deadline passed; still `OPEN` | Status `REFUNDED`, and the reward in NIGHT to `refundTo` |
 | `answerHash`, `checkAnswer` (pure) | Browser | No proof: runs in JS | None: builds a bounty's target, and pre-checks an answer before paying for a proof |
 | `posterPublicKey`, `decrypt` (pure) | Browser | No proof: runs in JS | None: the poster's key and decryption, with the exact circuit math |
+
+`refund` checks no secret, so a poster who lost their keys still gets the reward back. It needs a sender because a
+contract can't act by itself.
 
 Three secrets stay separate, as shielded-chips' lessons advise:
 - the poster's identity secret `sk` (pseudonym, in-circuit);
@@ -277,12 +290,10 @@ Three secrets stay separate, as shielded-chips' lessons advise:
 Exporting pure circuits for off-chain use is the zk-loan pattern: `schnorrChallenge` lets
 TypeScript compute exactly what the circuit computes.
 
-The first draft had a separate `stake` circuit, plus `withdrawStake` for a solver who lost a race.
-Q3 showed a coin received in the same transaction can be merged first, so `submit` does it all in
-one go. The one-transaction payout passed the same privacy checks as the two-step one (Q3b), so
-the two-step version is no longer needed.
-
 ### Measured cost
+
+Measured with the shielded escrow, which set the size of every circuit that moves money. The NIGHT circuits' sizes
+are in the rows marked NIGHT.
 
 | Part | k | Proving or transaction time | Source |
 |---|---|---|---|
@@ -296,6 +307,9 @@ the two-step version is no longer needed.
 | Reviewed work `submit`, `claim`, `assign`, `release`, `approve`, `reject`, `overturn` | 13 | 24 to 30 s per transaction, end to end; the pseudonym's SHA-256 sets the size. Prover keys 2.8 to 3.1 MB | Same, and the devnet test, 2026-11-02 |
 | Reviewed work `reopen` | 9 | Not measured. Prover key 0.15 MB | Same |
 | Title and question on `postBounty` | 15, unchanged | The prover key grew by 85 bytes (11,017,896 to 11,017,981). The text's length doesn't change the circuit; it only adds to the transaction | `bounty_preimage`, compiled with keys on 0.31.1, 2026-10-31 |
+| With NIGHT rewards: `postBounty`, `postWork` | | 28 to 60 s per transaction, end to end (113 s once, just after the start). Prover key 24.6 MB on 0.37.0 | Compiled with keys, and run on a local devnet on a loaded laptop, 2026-12-28 |
+| With NIGHT rewards: `submit` | | 23 to 29 s in preimage, 31 to 36 s in reviewed work. Prover keys 2.1 MB in preimage and factor, 4.2 MB in signed-record, 12.3 MB in reviewed work. The shielded `submit` was 98.6 MB on Ledger 9 | Same |
+| With NIGHT rewards: `commit`, `refund`, `reopen` / `claim`, `approve`, `collect` and the rest | | `commit` 23 to 29 s, `refund` 41 s, `reopen` 30 s / 24 to 36 s. Prover keys 0.4 to 0.5 MB / 12.3 MB | Same |
 | Reward and post time in the listing | 15, unchanged | The prover key grew by another 291 bytes, to 11,018,272; `refund` and `submit` are unchanged | `bounty_preimage`, compiled with keys on 0.31.1, 2026-11-01 |
 | Second-audit fixes: the ID derived in the circuit, the minimum reward and window | 15, unchanged | `postBounty`'s prover key grew by about 7 KB (11,018,272 to 11,025,538 in preimage), one more `persistentHash`. `submit` and `refund` are unchanged in all three templates | All three templates, compiled with keys on 0.31.1, 2026-11-01 |
 
@@ -343,9 +357,33 @@ In v2 the seller encrypts under their own key `k` at listing time, before any bu
 commits to `k`. At claim time they prove `kWrapped = k + transientHash(ECDH(e, buyerPk))` for the
 committed `k`. Same building blocks, one extra commitment.
 
-## 9. Escrow and payout privacy
+## 9. Escrow and payout
 
-This is the subtlest part of the design, and it builds directly on what shielded-chips already does.
+**Rewards are NIGHT, held in one balance.** `postBounty` calls `receiveUnshielded` for the reward, and the poster's
+wallet adds that much NIGHT when it balances the transaction. `submit`, `collect` and `refund` call `sendUnshielded`.
+Three rules keep the shared balance safe:
+
+- each bounty records its own `reward`, and a payout is always exactly that amount;
+- a bounty closes (`SOLVED`, `PAID` or `REFUNDED`) in the call that pays it, so it can't be paid twice;
+- a refund goes only to the `refundTo` saved at post time, whoever sends it.
+
+A simulator test posts several bounties, closes them in a mixed order, and checks that what the contract took equals what
+it paid plus what open bounties are owed.
+
+**Where the money goes is part of the proof.** The solver or contributor names a wallet as a circuit argument, so
+nobody can change it on a pending transaction.
+
+**Racing solvers:** both transactions can be valid when made. The first to land closes the bounty, and the second then
+fails its `OPEN` check. A solver pays in nothing, so there is nothing to lose but the fee.
+
+**What this gives up.** NIGHT is unshielded, so the poster's wallet, the paid wallet and the amount are public (section
+14). That is the price of paying with what people already hold, in one step. The version below hides them.
+
+### The private-payout variant
+
+`private-payout/` keeps the first design: rewards in a shielded token, with payouts nobody can link to a wallet. The app
+doesn't use it. Its simulator tests run in CI; its network tests last passed on Preview on 2026-12-28, at `115d387`.
+The rest of this section describes it, and it builds directly on what shielded-chips already does.
 
 **What the stdlib does (0.31.1):** `sendShielded` and `mergeCoin` derive the new coin's nonce
 deterministically from the **first** input coin's nonce. A coin commitment is a hash of
@@ -432,19 +470,19 @@ flowchart TD
   D --> E{"Pure checker passes<br/>locally?"}
   E -->|no| D
   E -->|yes| F["Commit to the answer, approve in wallet"]
-  F --> F1["Wait about 7 minutes"]
+  F --> F1["Wait about 15 minutes"]
   F1 --> G["Submit: proof generated locally"]
   G --> H["Approve in wallet"]
   H --> I{"Result"}
-  I -->|"accepted"| J["Paid: reward plus your coin back<br/>in the shielded balance"]
-  I -->|"already solved or expired"| K["Failed: the transaction is rejected,<br/>so your coin stays in your wallet"]
+  I -->|"accepted"| J["Paid: the reward is in your wallet"]
+  I -->|"already solved or expired"| K["Failed: the transaction is rejected,<br/>and you only spent the fee"]
 ```
 
 ### Screens
 
 The app (`app/`) has the board (both kinds, all four templates), a step-by-step setup, board settings, choosing the kind, posting
 with every template, the bounty page for solver and poster, the reviewed-work page for every role
-(apply with an application code, claim, submit, review, collect, refund, overturn, reopen), My
+(apply with an application code, take on, submit, review, claim the reward, refund, overturn, reopen), My
 bounties, an issuer page that signs records into files, key backup and restore, read-only browsing with no wallet (on networks with a public indexer), a personal activity feed (Q14, with new applications and messages decrypted in the browser), and chat for reviewed work over Nostr relays (Q15).
 Still to build: profiles beyond what an application carries ([app/README.md](app/README.md)).
 
@@ -454,11 +492,11 @@ Still to build: profiles beyond what an application carries ([app/README.md](app
 | Post a bounty | Form, then a `postBounty` transaction | DApp Connector, proof server |
 | "What goes public" review | Static, per template | Selective disclosure, made visible |
 | Bounty detail | Ledger state: the bounty record and its listing (title and question) | Public params, deadline countdown from block time |
-| Solve | Pure checker, then one `submit`, with progress shown: proving alone takes about 11 s on an idle machine, and the whole call took 2.5 minutes in the Q6 browser run on a loaded laptop, wallet approval included | Local proving, witnesses, shielded coins |
+| Solve | Pure checker, then one `submit`, with progress shown: proving alone takes about 11 s on an idle machine, and the whole call took 2.5 minutes in the Q6 browser run on a loaded laptop, wallet approval included | Local proving, witnesses, NIGHT paid by the contract |
 | My bounties / inbox | Ledger state and private state | Private state store, pure-circuit decryption |
 | Refund | `refund` transaction | Block time |
 | Post: choose the kind | Static | Reviewed work or verified answer (section 5) |
-| Reviewed work: apply, submit, collect | Public state, the encrypted thread, then `claim`, `submit`, `collect` (planned) | Block-time windows, encryption to the poster, unlinkable collect |
+| Reviewed work: apply, submit, collect | Public state, the encrypted thread, then `claim`, `submit`, `collect` (planned) | Block-time windows, encryption to the poster, NIGHT paid on claim |
 | Review | The decrypted submission, then `approve` or `reject` (planned) | Review clock, optional arbiter |
 | Profile | Browser only; shared per application | Selective disclosure of a name and linked accounts |
 
@@ -478,11 +516,11 @@ sequenceDiagram
   participant I as Indexer
   P->>UI: Template, title, question, parameters, reward, deadline
   UI->>St: Load or create poster secret and key b
-  UI->>UI: posterPk = b·G, fresh reward coin info with a random nonce
+  UI->>UI: posterPk = b·G, refundTo = the wallet's own address
   UI->>UI: Run postBounty in the JS runtime (witnesses read private state)
   UI->>PS: Prove postBounty
   PS-->>UI: Proof
-  UI->>W: balanceUnsealedTransaction (wallet adds the reward coin and DUST fee)
+  UI->>W: balanceUnsealedTransaction (wallet adds the NIGHT and the DUST fee)
   W->>N: submitTransaction
   N-->>I: Block with the new bounty
   I-->>UI: Board update via subscription
@@ -506,15 +544,14 @@ sequenceDiagram
   UI->>W: Balance, sign, submit
   W->>C: commit(digest, usableAt)
   UI->>UI: Wait until usableAt
-  UI->>UI: Fresh solver coin with a random nonce
-  UI->>UI: Run submit: checker, ECDH, encryption, receive the coin, merge it first, payout
-  UI->>PS: Prove submit (answer, e and the coin's nonce stay local)
+  UI->>UI: Run submit: checker, ECDH, encryption, payout to the wallet's own address
+  UI->>PS: Prove submit (the answer and e stay local)
   PS-->>UI: Proof
   UI->>W: Balance, sign, submit
   W->>C: Transaction
   alt Bounty OPEN and before the deadline
     C->>C: Store E and c, status SOLVED
-    C-->>W: Shielded payout coin (reward plus the solver's coin)
+    C-->>W: The reward, in NIGHT
   else Already solved or expired
     C-->>W: Transaction fails, nothing is paid out
   end
@@ -549,12 +586,12 @@ sequenceDiagram
   participant W as Wallet
   participant C as Bounty contract
   P->>UI: Refund
-  UI->>UI: Run refund: poster pseudonym, blockTimeGte(deadline), status OPEN
+  UI->>UI: Run refund: blockTimeGte(deadline), status OPEN
   UI->>PS: Prove refund
   PS-->>UI: Proof
   UI->>W: Balance, sign, submit
   W->>C: Transaction
-  C-->>W: Escrow coin returned to the poster, status REFUNDED
+  C-->>W: The reward, in NIGHT, to refundTo. Status REFUNDED
 ```
 
 ### Private offer (v2)
@@ -587,26 +624,26 @@ the buyer simply gets a refund. Neither side can cheat the other.
 ```mermaid
 flowchart LR
   PB(("Private<br/>Bounties"))
-  PB --> C["<b>Contract</b><br/>Witnesses and private state<br/>Selective disclosure<br/>In-circuit checker<br/>Jubjub key exchange<br/>Verifiable encryption<br/>Committed shielded escrow<br/>Block time deadlines<br/>Modules and pure circuits"]
-  PB --> P["<b>Protocol</b><br/>Zswap shielded coins<br/>Atomic transactions<br/>DUST fees"]
-  PB --> T["<b>Tooling</b><br/>Local proof server<br/>Compact 0.31.1"]
+  PB --> C["<b>Contract</b><br/>Witnesses and private state<br/>Selective disclosure<br/>In-circuit checker<br/>Jubjub key exchange<br/>Verifiable encryption<br/>NIGHT escrow<br/>Block time deadlines<br/>Modules and pure circuits"]
+  PB --> P["<b>Protocol</b><br/>Unshielded NIGHT<br/>Atomic transactions<br/>DUST fees"]
+  PB --> T["<b>Tooling</b><br/>Local proof server<br/>Compact 0.37.0"]
   PB --> A["<b>App</b><br/>DApp Connector<br/>Indexer subscriptions<br/>midnight-js providers<br/>Persistent private state"]
 ```
 
 | Feature | Its job here | In midnight-examples today (`382fba5`, 2026-12-26) |
 |---|---|---|
-| Witnesses and private state | Answer, `e`, the solver's coin nonce and key `b` never leave the device | Every example |
+| Witnesses and private state | Answer, `e` and key `b` never leave the device | Every example |
 | Selective disclosure (`disclose`) | Only `E`, `c`, status and commitments go public | Every example |
 | Commitments and hashing (`persistentHash`, `transientHash`) | Pseudonyms, checker, keystream | Many |
 | ZK check of off-chain data | The checker runs inside the proof, before payout | zk-loan, calculator |
 | Jubjub ops in-circuit (`ecMulGenerator`, `ecMul`) | Key exchange to the poster | **New use.** Only zk-loan, to verify Schnorr signatures. `voting` encrypts ballots, but off-circuit |
 | Verifiable encryption | Proves `c` encrypts the checked answer | **New.** `voting` says its proof can't see inside its encrypted ballots |
-| Shielded escrow (`receiveShielded`, `insertCoin`, `mergeCoin`, `sendShielded`) | Reward escrow and unlinkable payout, in one transaction for the solver | shielded-chips (committed player escrow), private-tip-jar, token-transfers. **New here:** a third party claims, and in v2 the price is hidden |
+| NIGHT escrow (`receiveUnshielded`, `sendUnshielded`) | Rewards held by the contract and paid straight to wallets | token-transfers moves NIGHT. **New here:** many bounties in one balance, paid to a third party or refunded |
 | Block time (`blockTimeLt`, `blockTimeGte`) | Submit window and refund, in Unix seconds (verified) | `voting`, for its voting and counting windows. **New here:** refunds, and two-sided window checks |
 | Modules (`import ... prefix`) | Shared building blocks | zk-loan only |
 | Pure circuits in JS | Browser pre-check and decryption with the exact circuit math | zk-loan (`schnorrChallenge`) |
-| Shielded token minting (`mintShieldedToken`) | Test reward token | private-tip-jar, shielded-chips, token-transfers |
-| Domain-separated pseudonyms | Unlinkable posters and solvers | shielded-chips and others |
+| Shielded escrow (`receiveShielded`, `insertCoin`, `mergeCoin`, `sendShielded`) | The unlinkable payout, in `private-payout/` only | shielded-chips (committed player escrow), private-tip-jar, token-transfers. **New here:** a third party claims |
+| Domain-separated pseudonyms | Mark whose bounty or work it is without using a wallet key | shielded-chips and others |
 | Atomic transactions | Delivery and payout land together or not at all | Implicit everywhere, central here |
 | Local proof server | Private inputs proven on the user's machine | Every example |
 | DApp Connector | Balancing, signing, submitting, endpoints | Example UIs |
@@ -617,14 +654,14 @@ flowchart LR
 ```mermaid
 flowchart LR
   subgraph Device["Solver's device"]
-    W1["Witnesses:<br/>answer, e, the solver's coin nonce"]
+    W1["Witnesses:<br/>answer, e"]
     JS["JS runtime runs the circuit"]
     PS["Proof server proves it"]
   end
   subgraph Chain["Midnight"]
     V["Node verifies the proof"]
     L["Ledger: E, c, status"]
-    Z["Zswap: nullifiers and<br/>coin commitments only"]
+    Z["NIGHT: the reward goes<br/>to the solver's wallet"]
     T["Block time check"]
   end
   subgraph Wallet["Wallet"]
@@ -640,22 +677,22 @@ flowchart LR
 
 | Data | Who can see it |
 |---|---|
+| **Wallets and amounts** | **Public.** NIGHT payments are unshielded: the poster's wallet is on every bounty they post, and the paid wallet is on the payout |
 | The answer | Solver; poster after decryption. On-chain only as ciphertext |
 | Title and question, reward, post time | Public, and permanent: written once at post time, never changed or removed. The post time is rounded to 5 minutes |
-| Bounty ID | Public, but derived from a secret salt, so it can't be linked to the poster or to their other bounties |
+| Bounty ID | Public, and derived from a secret salt, so on its own it says nothing about the poster |
 | Checker parameters, deadline | Public |
-| Reward amount (open bounty) | Public, by design |
-| Escrow coin (open bounty) | Public: nonce, value and tree position. A fresh coin, so it doesn't point at the poster's wallet |
+| Reward amount | Public |
 | Which action a pseudonym took | Public: the indexer shows each transaction's circuit name (`postBounty`, `submit`, `refund`) |
 | Price (private offer, v2) | Buyer and seller only 🔬 Q2 |
-| Poster identity | A pseudonym per bounty (it hashes in the bounty ID), and a separate encryption key per bounty. On chain, the wallet isn't linked and a poster's bounties can't be grouped. Relays can group a poster's reviewed work (below). An earlier version used one pseudonym per deployment; the audit caught it |
-| Solver identity | Nothing on chain identifies the solver at all |
-| Payout destination | Shielded coin, unlinkable because the solver's coin is merged first (section 9). Verified on a local devnet for both versions |
-| Refund destination | Shielded coin, unlinkable because the poster's coin is merged first (section 9). That a pseudonym took a refund is public |
+| Poster identity | Their wallet address, as `refundTo` and as the source of the reward, so a poster's bounties can be grouped. The pseudonym and encryption key are still separate per bounty, but no longer hide them |
+| Solver identity | The wallet they name to be paid. Using a wallet kept for this is the only way to stay apart from another one |
+| Payout destination | Public (section 9). Hidden only in `private-payout/` |
+| Refund destination | Public, and fixed when the bounty is posted |
 | Poster key `b`, solver scalar `e` | Private state, and `e` is discarded after proving |
 | Fees | Paid in DUST |
-| Reviewed work: who is assigned | A per-bounty pseudonym. Their profile only if they share it: with the poster by default, or with everyone once assigned |
-| Reviewed work: the submission and messages | Ciphertext to the poster; messages between the two parties' keys, carried by Nostr relays. Relays see the connecting IP, timing and ciphertext. Each bounty's inbox tag can be computed from the public bounty, so someone reading the chain and the relays can count a bounty's applications (not who sent them, or what they say). A relay can also tell which bounties one browser follows, and so link a poster's bounties to each other and to an IP address (third audit, M5). A thread's tag can only be computed by its two parties |
+| Reviewed work: who is assigned | A per-bounty pseudonym until the reward is claimed; then the paid wallet is public too. Their profile only if they share it: with the poster by default, or with everyone once assigned |
+| Reviewed work: the submission and messages | Ciphertext to the poster; messages between the two parties' keys, carried by Nostr relays. Relays see the connecting IP, timing and ciphertext. Each bounty's inbox tag can be computed from the public bounty, so someone reading the chain and the relays can count a bounty's applications (not who sent them, or what they say). A relay can also tell which bounties one browser follows, and so connect a poster's IP address to their bounties and the wallet on them (third audit, M5). A thread's tag can only be computed by its two parties |
 | Commitments (preimage, factor) | A digest and a time are public. Which bounty it's for, and the answer, aren't; the timing next to a later `submit` can suggest the bounty |
 | Reviewed work: actions | Public, like every circuit name: assigned, submitted, approved, rejected, paid |
 | Metadata | Timing and transaction graph. Not hidden by the app |
@@ -666,24 +703,30 @@ flowchart LR
 |---|---|
 | Solver submits a wrong answer | The checker runs in the circuit, so no valid proof means no payout |
 | Solver encrypts garbage or uses the wrong key | The proof binds `c` to `posterPk` through ECDH and the keystream |
-| Poster refuses to pay | Can't block a valid payout: payout and delivery are one transaction, and the solver commits first ("Copying a pending submission") |
+| Poster refuses to pay | Payout and delivery are one transaction, and the solver commits first. A poster could still try to stop that transaction from landing ("Stopping a pending submission") |
 | Poster claims their own bounty | A poster who knows an answer (always for `preimage`, and for `factor` when they generated N) can submit it themselves and take the reward back before the deadline. A solver loses effort but no funds. This can't be prevented in-circuit, so it is a stated trust assumption for those templates |
 | Poster refunds early | `refund` requires `blockTimeGte(deadline)` |
 | Solver submits late | `submit` requires `blockTimeLt(deadline)` |
-| Two solvers race | The first to land wins. Both spend the same escrow coin, so the node rejects the other transaction whole and the losing solver's coin never leaves their wallet (verified, Q5) |
-| Copying a pending submission | Only the poster can read it, and in preimage and factor they could submit the answer first. The solver commits to the answer beforehand, so a copy is always `commitDelay` behind (section 7; third audit, H1). A submission that takes longer than the delay to land is exposed again |
-| Payout traced to the solver's wallet | Solver's fresh coin merged first (section 9) |
-| Escrow traced to the poster's wallet | The app always builds the escrow as a fresh coin with a random nonce, never a wallet coin's nonce |
+| Two solvers race | The first to land closes the bounty, and the other then fails its `OPEN` check. A solver pays nothing in, so the loser only spends a fee |
+| Copying a pending submission | Only the poster can read it, and in preimage and factor they could submit the answer first. The solver commits to the answer beforehand, so a copy is always `commitDelay` behind (section 7; third audit, H1). A copy only helps if the submission is stopped (next row) |
+| Stopping a pending submission | Adding entries raises its cost past its limit, so a poster could read an answer and never pay. The app leaves room in the limit (section 7), and none of 30 added entries stopped a call that had it, in any contract. A poster who searches for IDs next to the target adds more per entry, with 16 times the searching for each step, so a resend leaves more room still. A solver who doesn't approve a resend, or a client that doesn't raise the limit, is exposed (fifth audit, H1) |
+| Reviewed work: a board where silence never pays | The contract accepts a collect window of a second. The app refuses to join a board with less than 7 days (fourth audit, M1) |
+| Someone posts with another person's refund wallet to look like them | The app calls it "Refunds go to", not the poster. It costs the reward if nobody solves the bounty (fourth audit, L1) |
+| A later ledger stops accepting a board's keys | Nobody can upgrade a board, so its rewards would be stuck. No such change is known. Keep deadlines short before an upgrade (fourth audit, L5) |
+| One bounty is paid from another's reward | All rewards share one balance. Each bounty records its own amount, pays exactly that, and closes in the same call (section 9) |
+| A refund is sent somewhere else | `refund` takes no address. It pays the `refundTo` saved at post time |
+| Someone changes the paid wallet on a pending transaction | The address is a circuit argument, so the proof no longer matches |
+| A poster posts all their NIGHT and can't pay fees | DUST comes from NIGHT in the wallet. The post form warns when almost none would be left |
 | Concurrent calls from one user | Calls run one at a time, with one private-state store per user (two at once collided on the store's lock in Q2) |
 | Small answer space | The checker itself can leak the answer (a 4-digit PIN can be brute-forced). In `preimage` the target is the answer's public hash, so a short answer can be found by hashing guesses, and the same answer posted twice shows the same target (seen in Q6). The UI warns about short and reused answers, and templates avoid it |
 | Field wraparound in a checker | Checkers use bounded `Uint` arithmetic (`p × q = N` with no modular wrap) |
 | Invalid or low-order `posterPk` or `issuerPk` | `postBounty` rejects them: the proof checks the key is on the curve and in the prime-order subgroup, and an assert rejects the identity point, which would make every shared key public |
 | Biased issuer signatures | `signing.ts` draws Schnorr nonces uniformly modulo the subgroup order. An earlier version drew them from 248 bits, which leaks enough to recover an issuer's key from roughly a hundred signatures |
 | A signature made for another app | Signed-record bounties pin a schema tag in `record[0]`, so a zk-loan attestation from the same issuer doesn't qualify |
-| A submit that lands after the deadline | Rejected whole, with the solver's coin left in their wallet (devnet test D5). The UI warns near the deadline, because a submit takes minutes to prove, approve and land (2.5 minutes in the Q6 browser run) |
-| A wallet or hosted prover sees the proof's inputs | The app proves locally by default. Choosing wallet proving shows a warning first, because the wallet, or the hosted service it may use, sees the secret inputs: the poster's identity secret, or the solver's answer and coin (Q10) |
-| The title or question identifies the poster | The text is public and permanent, and the same writing style or details across bounties can link them, which the per-bounty pseudonym otherwise prevents. The post screen's review step shows the text under "what goes public" |
-| Bounty ID squatting | Fixed in the second audit (L3). `postBounty` derives the ID in the circuit from a secret salt and the poster's identity secret, so someone who copies a pending post gets a different ID. They can still block that one post by locking an identical reward coin first, because the ledger refuses duplicates. It costs them an equal reward each time, and the poster posts again with a new coin (third audit, L1) |
+| A submit that lands after the deadline | Rejected, and nothing is paid (network test D5). The UI warns near the deadline, because a submit takes minutes to prove, approve and land (2.5 minutes in the Q6 browser run) |
+| A wallet or hosted prover sees the proof's inputs | The app proves locally by default. Choosing wallet proving shows a warning first, because the wallet, or the hosted service it may use, sees the secret inputs: the poster's identity secret, or the solver's answer (Q10) |
+| The title or question identifies the poster | The text is public and permanent, and the same writing style or details across bounties can link them, on top of the poster's wallet address. The post screen's review step shows the text under "what goes public" |
+| Bounty ID squatting | Fixed in the second audit (L3). `postBounty` derives the ID in the circuit from a secret salt and the poster's identity secret, so someone who copies a pending post gets a different ID. |
 | Board spam | Listings are permanent and up to the ledger's 32 KiB cell each. A deploy-time minimum reward and minimum open window make each post lock capital, not only fees (second audit, L1) |
 | A misleading listing | The text is the poster's word, not checked. The app shows the on-chain parameters as the authoritative ones, and a wrong answer is rejected before anything is proved, so a solver loses effort, not funds (second audit, S1, planned) |
 | The board's deployer swaps a circuit | Midnight.js normally gives the deployer a key that can replace any circuit, and so take escrowed rewards. `deploy.ts` deploys with an empty maintenance authority instead, so nobody ever holds one. A deployer writes the whole deploy, though, so before joining, the app also refuses a board with an upgrade key, an extra circuit, or a second verifier key under an older version (section 22, F1) |
@@ -777,6 +820,7 @@ What moving to Ledger 9 changes here, from Q16:
 | Q14 | Can the UI read a contract's history (activity, post times, paid amounts) from the indexer? | ✅ Answered | Yes: `contract(address) { actions(limit) }` on the Preview indexer lists every action with its circuit name, block timestamp (in milliseconds) and the state after it. It doesn't say which bounty changed (compare states), and it doesn't page by offset. Post time and amount are simpler written into `listings` at post time, which they now are (section 7). [Results](spike/q14-indexer-history/RESULTS.md) |
 | Q15 | Can bounty chat run over public Nostr relays? | ✅ Answered | Yes: five of seven relays took our events, delivered them live in 150 to 480 ms, returned them by thread tag, and kept only the newer version of an edit. Every one took 4 KiB; some refused 16 or 64 KiB, one banned the IP. `nostr-tools` adds 16.6 KB gzipped. After 19 hours four of the five relays still had the events and one had dropped them, so the app also keeps them in the browser; a week still to check. [Results](spike/q15-nostr-chat/RESULTS.md) |
 | Q16 | Does Private Bounties work on Ledger 9 (compiler 0.36.0, Midnight.js 5)? | ✅ Yes | All four devnet suites pass on Preview in CI (2026-11-14, [run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/43594657389)): preimage D1 to D5, factor, signed record, and reviewed work W1, W2, W3 and W5, 13 of 13. The node's rejections in that run are the ones the tests expect: `NullifierAlreadyPresent` for the race loser, a failed transcript replay for the late submit. Open: `postBounty` can be rejected with `Custom error: 104` (midnight-ledger#839, fixed upstream, final release pending); it's intermittent, and didn't hit this run. The two-solver race failing locally was the proof server's 10-job queue, not Ledger 9. [Results](spike/q16-ledger9/RESULTS.md) |
+| Q17 | Can the contract hold NIGHT from the connected wallet and pay it out, with no token of our own? | ✅ Yes on a local devnet | Posting and locking are one transaction; a correct answer is paid at once, accepted work is claimed, and an expired bounty goes back to the poster's wallet whoever sends the refund. Payouts are public. Not run with 1AM yet. [Results](spike/q17-night-payments/RESULTS.md) |
 
 ## 19. Build plan (tentative)
 
@@ -862,8 +906,6 @@ these versions:** the Preview suites.
 | F2 | **`bounty_reviewed_work`'s constructor checked nothing.** A huge `collectWindow` made `collect` and `refund` both fail, locking the reward. Zero meant silence never pays, and a `slack` of zero blocked every claim | Both must be above zero, `collectWindow` at most a year and `slack` at most a day. A deployer can skip the constructor, so the app runs it again and compares before joining |
 | F3 | **Refunds were linkable** to a poster someone already suspected | The poster's fresh coin is merged first, as in `submit`. The prover key doubles, to `submit`'s size |
 
-The test token still has a normal authority: anyone can mint it, and it carries no value.
-
 ### The third audit
 
 It found three high-severity problems, all fixed the same day ([report](docs/security-audit-3.md)): a poster
@@ -875,7 +917,8 @@ two-solver race failed: both solvers committed at the same moment, and the node 
 The likely cause, repeated in the simulator, is the cost limit each transaction carries: its cost on the state it was made
 from, plus 20%. While the set of commitments is small, one more entry can cost the next commit more than that. It's refused
 every time when the board had exactly one commitment, as in that run. Nothing is lost, because a commit pays nothing in. The app
-and the network suites now send a refused commit again (`contract/retry.ts`). 🔬 A Preview run has to confirm it. Accepted for now: relays can link a poster's bounties (M5).
+and the network suites now send a refused commit again (`contract/retry.ts`). All four suites, the race among them,
+passed on Preview on 2026-12-28 ([run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/52179778210)). Accepted for now: relays can link a poster's bounties (M5).
 
 ### Enhancements
 
@@ -898,7 +941,7 @@ file and the ledger declarations change.
 | Order | Example | Why |
 |---|---|---|
 | 1 | Verifiable encryption, with the key exchange | New, small and reusable. The two make little sense apart |
-| 2 | Third-party escrow: claim, deadline, refund, unlinkable payout | New as a whole; folds in the block-time example |
+| 2 | Third-party escrow: claim, deadline, refund, in NIGHT and with an unlinkable shielded payout (`private-payout/`) | New as a whole; folds in the block-time example |
 | 3 | Private Bounties itself | The advanced example that combines them |
 
 Persistent browser state doesn't need its own example: the examples' UI template already has it.
@@ -910,5 +953,49 @@ Each needs a `README.md`, an `AGENTS.md`, and simulator and network suites. This
 1. Move to 0.37.0 and Midnight.js 6 and regenerate `ui/` (done), and run every suite in CI.
 2. Fix F1, F2 and F3, then the third audit and its fixes (done), and run the Preview suites.
 3. Repeat the 1AM wallet run on this version (done on Preview, 2026-12-27).
-4. Merge `next-release` into `main`, then the Preprod run.
-5. Split out the examples in the order above.
+4. Merge `next-release` into `main` (done, 2026-12-28).
+5. Pay rewards in NIGHT (section 23; contracts and app built, run on a local devnet), then the Preprod run.
+6. Split out the examples in the order above.
+
+## 23. Rewards in NIGHT (built 2026-12-28)
+
+Someone who posts a bounty expects to pay with what's in their wallet, and whoever earns it expects that
+to arrive in theirs. The first version created its own test token and minted it before anyone could post. Now the bounty
+contract holds **NIGHT**: no token to create, no minting and no separate deposit. Spike Q17 ran every money path on a
+local devnet first ([results](spike/q17-night-payments/RESULTS.md)).
+
+| Step | What happens |
+|---|---|
+| Create a board | Two transactions, one for each kind of bounty. They cost only DUST |
+| Post | The poster's wallet pays the reward into the contract, in the transaction that posts the bounty |
+| Verified answer | The solver commits, waits, then submits. A correct answer is paid to their wallet in that transaction |
+| Reviewed work | Accepting moves no money. The contributor then claims, to their connected wallet. If the poster never reviews, they can claim once the review time runs out |
+| Refund | After the deadline anyone can send it, but only to the wallet saved when the bounty was posted. A contract can't act by itself, so someone has to |
+
+**What changed in the contracts:** `night_escrow` replaced `escrow`; each bounty stores its reward and refund wallet;
+`rewardColor`, the escrow coins and the zero-value coin are gone. The commit step, encryption, windows and arbiter
+stayed. Boards made before this can't be joined, so new ones are needed.
+
+**Mainnet:** most NIGHT there is still on Cardano, and the bridge to Midnight is off until governance enables it,
+so contracts that move NIGHT fail on Mainnet until then.
+
+**Not chosen:** a vault that swaps NIGHT for a shielded token. It would hide who gets paid, but adds a deposit and a
+withdrawal to every bounty.
+
+| Checked | How |
+|---|---|
+| Every money path, and the shared balance over a mixed order of bounties | Simulator tests of all four contracts |
+| The app's checks agree with the circuits | In-memory tests in `ui/` and `app/` |
+| The same with real proofs, for all four contracts | Network suites on a local devnet, 2026-12-28: verified answers, a two-solver race, a late answer, a refund sent by a stranger, and reviewed work accepted, unanswered, cut short and never claimed |
+| A post that fails on chain doesn't cost the reward | The same suites. Only the DUST fee is spent, but the wallet can hold the NIGHT back for a few minutes or more before it's ready to spend again |
+| A poster can't stop a submission with room in its limit | D7 on the local devnet: two posts landed while each submission was held back. The one with the usual limit was refused, and the one with room paid the solver |
+
+All four network suites, D7 among them, then passed on Preview on 2026-12-28 with the fixes from the fourth and fifth
+audits ([run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/52289237089)).
+
+**With 1AM on Preprod (2026-12-28):** a verified answer was posted, committed to and paid, and reviewed work was posted,
+assigned, submitted, accepted and claimed. The calls with room in their limit cost 2.24 DUST (`commit`), 2.74 and 2.57
+(`submit`) and 2.70 (`collect`); the others cost 0.26 to 0.97.
+
+🔬 Open with 1AM: a refund, factor and signed-record bounties, a resend (1AM may go on counting a dropped transaction as
+pending), and whether posting all of a wallet's NIGHT leaves enough DUST for its next transaction.

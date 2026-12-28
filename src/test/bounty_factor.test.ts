@@ -5,18 +5,9 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { deployContract, submitCallTx } from '@midnightntwrk/midnight-js-contracts';
+import { submitCallTx } from '@midnightntwrk/midnight-js-contracts';
 import { type ContractAddress } from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
-import {
-  encryptionKeys,
-  freshCoin,
-  mintNonce,
-  recipientOf,
-  shieldedBalance,
-  tokenColor,
-  waitForShieldedBalance,
-  type TokenColor,
-} from './coins.js';
+import { STAR, addressOf, nightBalance, settledNight } from './night.js';
 import type { EnvironmentConfiguration } from '@midnightntwrk/testkit-js';
 import pino from 'pino';
 import { WebSocket } from 'ws';
@@ -28,11 +19,9 @@ import { buildProviders, ledgerState, type BountyProviders } from '../providers.
 import {
   BountyFactorContract,
   CompiledBountyFactorContract,
-  CompiledTestTokenContract,
   bountyFactorLedger,
   bountyFactorPureCircuits as pure,
   bountyFactorZkConfigPath,
-  testTokenZkConfigPath,
   Status,
 } from '../../contract/index.js';
 import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
@@ -47,12 +36,12 @@ const REMOTE = NETWORK !== 'local';
 const LONG = 45 * 60_000;
 // Three wallets that have never synced take about 47 minutes on Preview.
 const SETUP = REMOTE ? 150 * 60_000 : LONG;
-const REWARD = 100n;
-const STAKE = 10n;
+// Small, because the Preview wallets are shared by every run and some rewards stay locked.
+const REWARD = STAR / 10n;
 // The deploy-time minimums. Tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
-// Short, to keep the run short; a real board needs minutes (the app uses two).
+// Short, to keep the run short; a real board needs minutes (the app uses ten).
 const COMMIT_DELAY = 5n;
 // How long a commit gets to be proved and land before its delay must start.
 const COMMIT_LANDING = 180n;
@@ -70,7 +59,6 @@ describe(`bounty_factor on ${config.networkId}`, () => {
   let alice: Party; // poster
   let bob: Party; // solver
   let address: ContractAddress;
-  let color: TokenColor;
   const posterKey = randomScalar();
 
   async function call(p: Party, label: string, circuitId: string, args: unknown[], answer: bigint[] = NO_ANSWER) {
@@ -123,37 +111,19 @@ describe(`bounty_factor on ${config.networkId}`, () => {
     };
     alice = await make('ALICE', 'alice');
     bob = await make('BOB', 'bob');
-    const tokenProv = buildProviders(alice.wallet, testTokenZkConfigPath, config, 'pf-alice-token');
 
-    const token = await (deployContract as any)(tokenProv, { compiledContract: CompiledTestTokenContract });
-    const tokenAddress: ContractAddress = token.deployTxData.public.contractAddress;
-    color = tokenColor('bounty:test-token', tokenAddress);
     const bounty = await deployImmutable(alice.prov, {
       compiledContract: CompiledBountyFactorContract,
       privateStateId: alice.psId,
       initialPrivateState: createBountyPrivateState(alice.sk),
-      args: [color.bytes, MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
+      args: [MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
     });
     address = bounty.deployTxData.public.contractAddress;
     await assertSafeBoard(alice.prov, CompiledBountyFactorContract, address, {
       contract: new BountyFactorContract(bountyWitnesses),
       ledger: bountyFactorLedger,
-      args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+      args: (s) => [s.minReward, s.minWindow, s.commitDelay],
     }); // on chain, as deployed, and nobody can change it
-
-    const keys = encryptionKeys(alice.wallet, bob.wallet);
-    for (const [to, amount] of [[alice, REWARD], [bob, STAKE]] as const) {
-      await (submitCallTx as any)(tokenProv, {
-        compiledContract: CompiledTestTokenContract,
-        contractAddress: tokenAddress,
-        circuitId: 'mint',
-        args: [amount, mintNonce(), recipientOf(to.wallet)],
-        additionalCoinEncPublicKeyMappings: keys,
-      });
-      await syncWallet(logger, alice.wallet.wallet, 600_000);
-    }
-    await waitForShieldedBalance(alice.wallet, color, REWARD, { logger });
-    await waitForShieldedBalance(bob.wallet, color, STAKE, { logger });
   }, SETUP);
 
   afterAll(async () => {
@@ -164,20 +134,20 @@ describe(`bounty_factor on ${config.networkId}`, () => {
     const salt = new Uint8Array(randomBytes(32));
     const id = pure.bountyIdFor(salt, alice.sk);
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
-    await call(alice, 'post', 'postBounty', [salt, freshCoin(color, REWARD), pure.posterPublicKey(posterKey), N, deadline, TITLE, DETAILS, postedAt()]);
+    await call(alice, 'post', 'postBounty', [salt, REWARD, addressOf(alice.wallet), pure.posterPublicKey(posterKey), N, deadline, TITLE, DETAILS, postedAt()]);
 
     const answer = [P, Q, 0n, 0n];
     const usableAt = await commit(bob, id, answer, 'factor');
     await syncWallet(logger, bob.wallet.wallet, 600_000);
-    const before = await shieldedBalance(bob.wallet, color);
-    await call(bob, 'submit (bob)', 'submit', [id, freshCoin(color, STAKE), usableAt], answer);
-    const after = await waitForShieldedBalance(bob.wallet, color, before + REWARD, { logger });
+    const before = await nightBalance(bob.wallet);
+    await call(bob, 'submit (bob)', 'submit', [id, addressOf(bob.wallet), usableAt], answer);
+    const after = await settledNight(bob.wallet, before + REWARD);
     expect(after - before).toEqual(REWARD);
 
     const s = await alice.prov.publicDataProvider.queryContractState(address);
     const l = bountyFactorLedger(ledgerState(s));
     expect(l.bounties.lookup(id).status).toEqual(Status.SOLVED);
-    expect(l.listings.lookup(id)).toMatchObject({ title: TITLE, details: DETAILS, reward: REWARD });
+    expect(l.listings.lookup(id)).toMatchObject({ title: TITLE, details: DETAILS });
     expect(pure.decrypt(l.deliveries.lookup(id), posterKey, id)).toEqual([P, Q, 0n, 0n]);
   }, LONG);
 });

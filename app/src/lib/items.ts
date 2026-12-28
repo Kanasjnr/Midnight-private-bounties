@@ -108,16 +108,16 @@ export function workStatus(w: WorkView, now: bigint): { label: string; tone: Ton
   switch (w.status) {
     case WorkStatus.OPEN:
       if (now >= w.terms.deadline) return w.mine ? { label: "Refund ready", tone: "warn" } : { label: "Ended", tone: "muted" };
-      if (windowEnd(w.terms.deliveryWindow, now) > w.terms.deadline) return { label: "Claims closed", tone: "muted" };
-      return w.terms.firstToClaim ? { label: "Open, first to claim", tone: "open" } : { label: "Taking applications", tone: "open" };
+      if (windowEnd(w.terms.deliveryWindow, now) > w.terms.deadline) return { label: "Closed to new people", tone: "muted" };
+      return w.terms.firstToClaim ? { label: "Open, first to take it", tone: "open" } : { label: "Taking applications", tone: "open" };
     case WorkStatus.ASSIGNED:
       return now < endsAt(w) ? { label: w.assignedToMe ? "Yours to deliver" : "Assigned", tone: "private" } : { label: "Overdue", tone: "warn" };
     case WorkStatus.SUBMITTED:
-      return now < w.until ? { label: "In review", tone: "warn" } : { label: w.assignedToMe ? "Ready to collect" : "Review time over", tone: "ok" };
+      return now < w.until ? { label: "In review", tone: "warn" } : { label: w.assignedToMe ? "Ready to claim" : "Review time over", tone: "ok" };
     case WorkStatus.APPROVED:
-      return { label: w.assignedToMe ? "Approved: collect" : "Approved", tone: "ok" };
+      return { label: w.assignedToMe ? "Accepted: claim it" : "Accepted", tone: "ok" };
     case WorkStatus.REJECTED:
-      return now < w.until ? { label: "Rejected, appeal open", tone: "warn" } : { label: "Rejected", tone: "muted" };
+      return now < w.until ? { label: "Not accepted, appeal open", tone: "warn" } : { label: "Not accepted", tone: "muted" };
     case WorkStatus.PAID:
       return { label: "Paid", tone: "ok" };
     case WorkStatus.REFUNDED:
@@ -153,7 +153,7 @@ export function workItem(w: WorkView, state: WorkLedger, address: string, now: b
           ? { to: w.until, before: "Review ends in", after: "Review ended" }
           : w.status === WorkStatus.REJECTED
             ? { to: w.until, before: "Appeal ends in", after: "Appeal ended" }
-            : { text: w.status === WorkStatus.PAID ? "Paid" : w.status === WorkStatus.REFUNDED ? "Refunded" : "Approved" };
+            : { text: w.status === WorkStatus.PAID ? "Paid" : w.status === WorkStatus.REFUNDED ? "Refunded" : "Accepted" };
   return {
     kind: "work",
     idHex: w.idHex,
@@ -169,7 +169,7 @@ export function workItem(w: WorkView, state: WorkLedger, address: string, now: b
     paid: w.status === WorkStatus.PAID,
     status: workStatus(w, now),
     clock,
-    sub: w.terms.firstToClaim ? "First to claim" : "Applications",
+    sub: w.terms.firstToClaim ? "First to take it" : "Applications",
     href: href({ name: "work", address, id: w.idHex }),
     needs,
     earnedHere: w.assignedToMe && w.status === WorkStatus.PAID,

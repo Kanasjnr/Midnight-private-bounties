@@ -1,11 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { Status } from "@/midnight/private-bounties-api";
+import { parseNight, Status } from "@/midnight/private-bounties-api";
 import { boardRows, duplicates, statusOf, totals, yours } from "~/lib/board";
-import { ago, amount, deadlineText, short, span, SPECK_PER_DUST, STAR_PER_NIGHT, units } from "~/lib/format";
+import { leavesAlmostNone } from "~/components/money";
+import { ago, amount, deadlineText, night, short, span, SPECK_PER_DUST, STAR_PER_NIGHT, units } from "~/lib/format";
 import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import { href, parseRoute } from "~/router";
 import { answerStrength } from "~/pages/post";
 import { view } from "./fixtures";
+
+describe("NIGHT amounts", () => {
+  it("shows STAR as NIGHT, never rounded", () => {
+    expect(night(100_000_000n)).toBe("100");
+    expect(night(1_250_000_001n)).toBe("1,250.000001");
+    expect(night(1n)).toBe("0.000001");
+  });
+  it("reads whole NIGHT into STAR, and nothing else", () => {
+    expect(parseNight("100")).toBe(100_000_000n);
+    for (const bad of ["", "0", "-1", "1.5", "1e3", "ten"]) expect(parseNight(bad)).toBeNull();
+  });
+  it("warns when a post would leave under a twentieth of the wallet", () => {
+    expect(leavesAlmostNone(1_000n, 951n)).toBe(true);
+    expect(leavesAlmostNone(1_000n, 1_000n)).toBe(true);
+    expect(leavesAlmostNone(1_000n, 950n)).toBe(false);
+    expect(leavesAlmostNone(1_000n, 1_001n)).toBe(false);
+  });
+});
 
 describe("format", () => {
   it("shows spans in their two largest units", () => {

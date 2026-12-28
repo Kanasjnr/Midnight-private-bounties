@@ -19,21 +19,21 @@ The app's own code is under `~/…` (`src/`).
 |---|---|
 | `#/` | The board: totals, open and closed bounties, search and sort, what needs you, proving status |
 | `#/setup` | One screen at a time, and only the ones this browser needs: wallet, passphrase, then the proof server or DUST if either is missing, then a board (from an invite, or a new one). It leads back to the bounty that sent you there |
-| `#/settings` | Board settings: the invite link, test tokens, the board's other bounty types, where proofs are made, the backup, and changing boards |
+| `#/settings` | Board settings: the invite link, the board's other bounty types, where proofs are made, the backup, and changing boards |
 | `#/post` | Choose the kind: reviewed work or a verified answer |
 | `#/post/answer` | Post a verified answer: pick the template (preimage, factor or signed record), fill in its checker (the answer, N, or the issuer, record type, field and threshold), then review |
 | `#/post/work` | Post reviewed work: the reward, who works on it (applicants or first to claim), the delivery and review windows, the final deadline, an optional arbiter, then a review |
-| `#/b/<contract>/<id>` | One verified-answer bounty, of any template. Solvers check their answer (a phrase, two factors, or a signed-record file) in the browser, then prove and submit; posters decrypt what was sent here, or claim the refund |
+| `#/b/<contract>/<id>` | One verified-answer bounty, of any template. Solvers check their answer (a phrase, two factors, or a signed-record file) in the browser, then prove and submit; posters decrypt what was sent here. After the deadline, anyone can send the reward back to the poster's wallet |
 | `#/issue` | For issuers: make a signing key, sign records into files for their holders |
-| `#/w/<contract>/<id>` | One piece of reviewed work, by role. Anyone applies (an application code) or claims; the assigned contributor submits a link and collects; the poster reads applications, assigns, gives notice on a claim, decrypts the link, approves or rejects, and takes back an unearned reward; the arbiter overturns a rejection; anyone reopens work whose window ran out |
+| `#/w/<contract>/<id>` | One piece of reviewed work, by role. Anyone applies (an application code) or takes it on; the assigned contributor submits a link, and claims the reward once it's accepted; the poster reads applications, assigns, gives notice, decrypts the link, accepts or rejects, and refunds an unearned reward; the arbiter overturns a rejection; anyone reopens work whose window ran out |
 | `#/mine` | Posted by you, working on, and paid to you here, with what needs you first |
 
-A board is up to four contracts paying in the same token: the preimage,
+A board is up to four contracts, all paying in NIGHT: the preimage,
 reviewed-work, factor and signed-record templates. Its code is their
 addresses joined by dots in that order, with empty places for ones it doesn't
 have (a single address, or two, still works). An invite link carries the code,
-and joining it joins them all. "Create board" makes a test token, the first two
-contracts and 1,000 TEST, saving each part as it lands
+and joining it joins them all. "Create board" makes the first two contracts,
+two approvals that cost only DUST, saving each part as it lands
 (`src/lib/create-board.ts`), so a failure only repeats what's missing. Board
 settings adds the other two. Each contract after the
 first lives in a slot (`src/hooks/use-contract-slot.ts`): its providers, join
@@ -61,6 +61,12 @@ The steps come from wrapping the providers (`src/tx.tsx`), in the order
 Midnight.js 5 calls them. A failed call says whether anything could have
 been sent, and offers a retry (spike Q6 saw first attempts fail in the wallet
 and pass on retry).
+
+**Rewards.** The reward leaves the connected wallet as NIGHT when the post is approved, and goes straight to the
+wallet of whoever earns it. `payTo` in `src/session.tsx` asks the wallet for its address again just before each call,
+and stops if the account changed since the page showed it. Amounts are in STAR inside the app (10^6 to a NIGHT) and
+shown as NIGHT. Wallets and amounts are public, and each screen that moves money says so. `src/components/money.tsx`
+holds the reward field, the refund and the payment notes.
 
 ## What it adds on top of the api file
 
@@ -110,9 +116,12 @@ and pass on retry).
   edits count, and each message proves its author. Assigning someone remembers
   their contact key, so nobody else can pose as them. Pasting an application code still works when relays are down.
 - **Solving takes two approvals** for answer and factor bounties: commit, wait
-  about seven minutes, submit (`commitTo` in `../ui/src/midnight/private-bounties-api.ts`).
+  about 15 minutes, submit, sending it again if it doesn't land (`commitTo` in `../ui/src/midnight/private-bounties-api.ts`).
   Otherwise the poster could read the answer on its way in and claim the reward.
   See `docs/security-audit-3.md`.
+- **Commits, submissions and claims leave room in their cost limit**
+  (`../contract/room.ts`), so nobody can stop them by adding entries to the
+  board. It makes their fee higher. See `docs/security-audit-5.md`.
 - **Boards are checked before joining** (`assertSafeBoard` in
   `../contract/deploy.ts`): the exact circuits, no upgrade key, and the starting
   state the constructor makes.

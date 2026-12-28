@@ -7,15 +7,17 @@
 // wraps those providers so each step reports itself, which is how the tray
 // knows a call is proving, waiting on the wallet or waiting for a block.
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
-import type { MidnightProvider, ProofProvider, WalletProvider } from "@midnightntwrk/midnight-js-types";
+import type { MidnightProvider, ProofProvider, PublicDataProvider, WalletProvider } from "@midnightntwrk/midnight-js-types";
 import { errorMessage } from "@/lib/errors";
+import { boundedWait, NoLongerOpen } from "../../contract/retry.js";
 
 export const PHASES = ["preparing", "proving", "wallet", "sending", "confirming"] as const;
 /**
  * "waiting" comes between the two transactions of a solve, while the commitment ages.
  * "settling" is a wait for the wallet to finish with the transaction before this one.
+ * "resending" is the start of another try, after one didn't land.
  */
-export type TxPhase = (typeof PHASES)[number] | "waiting" | "settling";
+export type TxPhase = (typeof PHASES)[number] | "waiting" | "settling" | "resending";
 
 export interface TxEntry {
   id: number;
@@ -24,6 +26,8 @@ export interface TxEntry {
   /** What it's about: the bounty's title. */
   subject: string;
   phase: TxPhase;
+  /** While "waiting": when the next transaction can go out, in ms. */
+  until?: number;
   state: "running" | "done" | "failed";
   startedAt: number;
   endedAt?: number;
@@ -36,11 +40,13 @@ export interface TxEntry {
 interface TxContextValue {
   entries: TxEntry[];
   /** Runs `fn` as a tracked transaction; resolves to its result, or rethrows its error. */
-  track: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: () => void }) => Promise<T>;
+  track: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: () => void; /** Repeating it after it was sent could do it twice. */ once?: boolean }) => Promise<T>;
   /** Called by instrumented providers as the running call moves on. */
-  report: (phase: TxPhase) => void;
+  report: (phase: TxPhase, until?: number) => void;
   dismiss: (id: number) => void;
 }
+
+const askFirst = (e: BeforeUnloadEvent) => e.preventDefault();
 
 const TxContext = createContext<TxContextValue | null>(null);
 
@@ -48,14 +54,18 @@ export function TxProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<TxEntry[]>([]);
   const current = useRef<number | null>(null);
   const nextId = useRef(1);
+  const running = useRef(0);
+  /** The entries whose transaction has gone out to the network. */
+  const sent = useRef(new Set<number>());
 
   const patch = useCallback((id: number, change: Partial<TxEntry>) => {
     setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, ...change } : e)));
   }, []);
 
   const report = useCallback(
-    (phase: TxPhase) => {
-      if (current.current !== null) patch(current.current, { phase });
+    (phase: TxPhase, until?: number) => {
+      if (phase === "sending" && current.current !== null) sent.current.add(current.current);
+      if (current.current !== null) patch(current.current, { phase, until });
     },
     [patch],
   );
@@ -65,6 +75,9 @@ export function TxProvider({ children }: { children: ReactNode }) {
       const id = nextId.current++;
       current.current = id;
       providerFailure = null;
+      // A reload would stop it, so the browser asks first.
+      window.addEventListener("beforeunload", askFirst);
+      running.current++;
       // Newest first, and keep the tray short.
       setEntries((prev) => [
         { id, label, subject, phase: "preparing", state: "running", startedAt: Date.now() },
@@ -76,10 +89,11 @@ export function TxProvider({ children }: { children: ReactNode }) {
         return result;
       } catch (raw: unknown) {
         const err = withReason(raw);
-        patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.retry });
+        patch(id, { state: "failed", endedAt: Date.now(), error: errorMessage(err, `${label} failed`), retry: opts?.once && sent.current.has(id) ? undefined : opts?.retry });
         throw err;
       } finally {
         if (current.current === id) current.current = null;
+        if (--running.current === 0) window.removeEventListener("beforeunload", askFirst);
       }
     },
     [patch],
@@ -101,6 +115,7 @@ interface Steps {
   proofProvider: ProofProvider;
   walletProvider: WalletProvider;
   midnightProvider: MidnightProvider;
+  publicDataProvider?: PublicDataProvider;
 }
 
 // Midnight.js replaces a provider's error with one that leaves out the reason,
@@ -137,7 +152,7 @@ async function onceSettled<T>(ask: () => Promise<T>, onWait: () => void): Promis
 
 /** `err`, or a clearer one when a provider said why it failed. */
 export function withReason(err: unknown): unknown {
-  if (!providerFailure) return err;
+  if (!providerFailure || err instanceof NoLongerOpen) return err;
   const { what, error } = providerFailure;
   return new Error(`${what}: ${errorMessage(error, "no reason given")}`, { cause: err });
 }
@@ -150,10 +165,12 @@ export function withReason(err: unknown): unknown {
 export function instrument<P extends Steps>(p: P, report: (phase: TxPhase) => void): P {
   return {
     ...p,
+    ...(p.publicDataProvider ? { publicDataProvider: boundedWait(p.publicDataProvider) } : {}),
     proofProvider: {
       ...p.proofProvider,
       proveTx: (...args: Parameters<ProofProvider["proveTx"]>) => {
         report("proving");
+        providerFailure = null; // an earlier try's, if this is a resend
         return keepReason("The proof couldn't be made", p.proofProvider.proveTx(...args));
       },
     },

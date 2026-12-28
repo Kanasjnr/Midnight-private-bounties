@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { ChevronDown, Lock } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useWallet } from "@/hooks/use-wallet";
-import { NIGHT_COLOR } from "@/lib/tokens";
 import { useMidnightProviders } from "@/providers/midnight-providers";
-import { amount, networkName, short, SPECK_PER_DUST, STAR_PER_NIGHT, units } from "~/lib/format";
+import { networkName, short, SPECK_PER_DUST, STAR_PER_NIGHT, units } from "~/lib/format";
 import { href, type Route } from "~/router";
 import { useSession } from "~/session";
 import { Button, cx, Dot, LinkButton } from "~/components/ui";
@@ -69,16 +68,15 @@ export function TopBar({ route }: { route: Route }) {
   );
 }
 
-/** NIGHT, DUST and the reward token, the three balances a user needs here. */
+/** NIGHT pays rewards, DUST pays fees: the two balances a user needs here. */
 function Balances() {
-  const { balances, dust, rewardBalance } = useSession();
-  const night = balances?.unshielded[NIGHT_COLOR];
+  const { nightBalance, dust } = useSession();
   const cell = "inline-flex items-baseline gap-1.5 px-3";
   const sep = <span aria-hidden="true" className="h-4 w-px bg-line-strong" />;
   return (
     <div aria-label="Wallet balances" className="inline-flex h-9 items-center rounded-full border border-line bg-surface text-sm">
-      <span className={cell} title="Unshielded NIGHT">
-        <span className="tabular font-medium">{night === undefined ? "–" : units(night, STAR_PER_NIGHT)}</span>
+      <span className={cell} title="NIGHT pays the rewards">
+        <span className="tabular font-medium">{nightBalance === null ? "–" : units(nightBalance, STAR_PER_NIGHT)}</span>
         <span className="text-muted">NIGHT</span>
       </span>
       {sep}
@@ -86,23 +84,13 @@ function Balances() {
         <span className="tabular font-medium">{dust ? units(dust.balance, SPECK_PER_DUST, 1) : "–"}</span>
         <span className="text-muted">DUST</span>
       </span>
-      {rewardBalance !== null && (
-        <>
-          {sep}
-          <span className={cx(cell, "items-center")} title="The board's reward token, shielded: only you see this balance">
-            <Lock aria-hidden="true" className="size-3 text-private" strokeWidth={2.4} />
-            <span className="tabular font-medium">{amount(rewardBalance)}</span>
-            <span className="text-muted">TEST</span>
-          </span>
-        </>
-      )}
     </div>
   );
 }
 
 function Account() {
-  const { shieldedAddress, wallets, selectedWalletKey, disconnect } = useWallet();
-  const { backup } = useSession();
+  const { wallets, selectedWalletKey, disconnect } = useWallet();
+  const { backup, nightAddress } = useSession();
   const [open, setOpen] = useState(false);
   const name = wallets.find((w) => w.key === selectedWalletKey)?.name ?? "Wallet";
 
@@ -130,8 +118,8 @@ function Account() {
       {open && (
         <div role="menu" className="absolute right-0 z-20 mt-2 flex w-72 flex-col gap-1 rounded-lg border border-line bg-surface p-2 shadow-pop">
           <div className="px-2 py-1.5 text-xs text-faint">
-            Shielded address
-            <div className="mt-0.5 font-mono text-[12px] break-all text-fg-2">{shieldedAddress ? short(shieldedAddress, 18, 8) : "–"}</div>
+            Wallet address, where rewards are paid
+            <div className="mt-0.5 font-mono text-[12px] break-all text-fg-2">{nightAddress ? short(nightAddress, 18, 8) : "–"}</div>
           </div>
           <a role="menuitem" href={href({ name: "settings" })} onClick={() => setOpen(false)} className="rounded-md px-2 py-1.5 text-sm text-fg no-underline hover:bg-chip">
             Board settings

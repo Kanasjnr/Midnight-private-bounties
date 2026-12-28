@@ -3,12 +3,11 @@
 // this template adds: its checker, including the field-wraparound attack.
 
 import { describe, expect, it } from 'vitest';
-import { Sim, assertNotInPublicState, expectRejects } from './sim.js';
+import { Sim, assertNotInPublicState, expectRejects, walletOf } from './sim.js';
 import { Contract, ledger, pureCircuits, Status } from '../../contract/managed/bounty_factor/contract/index.js';
 import { bountyWitnesses, createBountyPrivateState, randomScalar } from '../../contract/witnesses.js';
 
 const REWARD = 100n;
-const STAKE = 10n;
 // The deploy-time minimums. Most tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
@@ -40,8 +39,6 @@ const modPow = (b: bigint, e: bigint, m: bigint): bigint => {
   return r;
 };
 
-const color = rand32();
-const freshCoin = (value: bigint) => ({ nonce: rand32(), color, value });
 
 async function setup(n: bigint = N) {
   const posterSk = rand32();
@@ -51,19 +48,19 @@ async function setup(n: bigint = N) {
     contract: new Contract(bountyWitnesses),
     ledger,
     privateState: createBountyPrivateState(posterSk),
-    args: [color, MIN_REWARD, MIN_WINDOW, 60n],
+    args: [MIN_REWARD, MIN_WINDOW, 60n],
     coinPublicKey: POSTER_PK,
   });
   const salt = rand32();
   const id = pureCircuits.bountyIdFor(salt, posterSk);
-  await sim.call('postBounty', salt, freshCoin(REWARD), pureCircuits.posterPublicKey(posterKey), n, nowSec() + 3600n, TITLE, DETAILS, nowSec());
+  await sim.call('postBounty', salt, REWARD, walletOf(POSTER_PK), pureCircuits.posterPublicKey(posterKey), n, nowSec() + 3600n, TITLE, DETAILS, nowSec());
   const submitAs = async (answer: bigint[], commitTo = answer) => {
     sim.as(SOLVER_PK).privateState = createBountyPrivateState(solverSk, answer);
     const usableAt = nowSec() + 65n;
     await sim.call('commit', pureCircuits.commitmentFor(id, solverSk, commitTo), usableAt);
     sim.time = usableAt;
     try {
-      return await sim.call('submit', id, freshCoin(STAKE), usableAt);
+      return await sim.call('submit', id, walletOf(SOLVER_PK), usableAt);
     } finally {
       sim.time = undefined;
     }
@@ -78,11 +75,8 @@ describe('bounty_factor (in memory)', () => {
     const l = f.sim.ledger();
     expect(l.bounties.lookup(f.id).status).toEqual(Status.SOLVED);
     expect(l.bounties.lookup(f.id).target).toEqual(N);
-    expect(l.listings.lookup(f.id)).toMatchObject({ title: TITLE, details: DETAILS, reward: REWARD });
-    const paid = (f.sim.lastContext?.callContext.currentZswapLocalState?.outputs ?? []).filter(
-      (o) => o.recipient.is_left && hex(o.recipient.left.bytes) === SOLVER_PK && o.coinInfo.value === REWARD + STAKE,
-    );
-    expect(paid).toHaveLength(1);
+    expect(l.listings.lookup(f.id)).toMatchObject({ title: TITLE, details: DETAILS });
+    expect(f.sim.night()).toEqual({ taken: 0n, paid: [{ to: SOLVER_PK, amount: REWARD }] });
     expect(pureCircuits.decrypt(l.deliveries.lookup(f.id), f.posterKey, f.id)).toEqual([P, Q, 0n, 0n]);
     assertNotInPublicState(l, {
       posterSk: f.posterSk,

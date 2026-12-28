@@ -7,7 +7,7 @@ import { NETWORK_IDS } from "@/providers/wallet-context";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { duplicates } from "~/lib/board";
 import { filterItems, itemTotals, type Kind, type Need } from "~/lib/items";
-import { amount, short, networkName } from "~/lib/format";
+import { night, short, networkName } from "~/lib/format";
 import { href, type Route } from "~/router";
 import { useSession } from "~/session";
 import { useProofServer } from "~/hooks/use-proof-server";
@@ -19,11 +19,12 @@ import { boardCode, inviteLink, parseBoardCode } from "~/lib/board-code";
 
 export function BoardPage() {
   const { status } = useWallet();
-  const { deployment, state, boardAddress, browsing, network } = useSession();
+  const { deployment, state, stateError, boardAddress, browsing, network } = useSession();
 
   // With no wallet, a board can still be read where the network has a public indexer.
   if (!boardAddress || (browsing && status !== "connected" && !canBrowse(network))) return <Welcome />;
-  if (!state) return <Loading what={deployment.error ? null : "Reading the board from the indexer"} error={deployment.error} />;
+  const error = deployment.error ?? stateError?.message ?? null;
+  if (!state) return <Loading what={error ? null : "Reading the board from the indexer"} error={error} />;
   return <Board key={boardAddress} address={boardAddress} />;
 }
 
@@ -61,10 +62,10 @@ export function OpenBoardPage({ route }: { route: Extract<Route, { name: "open-b
 
 const NEED_TEXT: Record<Need, [string, string]> = {
   read: ["an answer to read", "answers to read"],
-  refund: ["a refund to claim", "refunds to claim"],
+  refund: ["a refund ready", "refunds ready"],
   review: ["a submission to review", "submissions to review"],
   deliver: ["work to deliver", "pieces of work to deliver"],
-  collect: ["a reward to collect", "rewards to collect"],
+  collect: ["a reward to claim", "rewards to claim"],
 };
 
 function BrowsingNote() {
@@ -110,14 +111,14 @@ function Board({ address }: { address: string }) {
         <div className="flex max-w-[640px] flex-col gap-2">
           <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Bounties</h1>
           <p className="m-0 text-base text-muted">
-            Work you can claim and deliver, and questions a proof can check. Every reward is held by the contract and paid out
-            privately.
+            Work you can take on and deliver, and questions a proof can check. Every reward is held by the contract and paid in NIGHT,
+            straight to your wallet.
           </p>
         </div>
         <dl aria-label="Board totals" className="m-0 grid grid-cols-3 rounded-lg border border-line">
-          <Stat label="In escrow" value={<Amount value={amount(t.inEscrow)} />} />
+          <Stat label="In escrow" value={<Amount value={night(t.inEscrow)} />} />
           <Stat label="Active" value={<span className="tabular font-medium">{t.active}</span>} border />
-          <Stat label="Paid out" value={<Amount value={amount(t.paidOut)} />} border />
+          <Stat label="Paid out" value={<Amount value={night(t.paidOut)} />} border />
         </dl>
       </header>
 
@@ -214,8 +215,8 @@ function Board({ address }: { address: string }) {
               <SideRow label="Working on" value={String(items.filter((b) => b.needs === "deliver").length)} />
               <SideRow label="To review" value={String(needCounts.get("review") ?? 0)} />
               <SideRow label="Answers to read" value={String(needCounts.get("read") ?? 0)} />
-              <SideRow label="Refund ready" value={`${amount(sumOf((b) => b.needs === "refund"))} TEST`} />
-              <SideRow label="Earned here" value={`${amount(sumOf((b) => b.earnedHere))} TEST`} last />
+              <SideRow label="Refund ready" value={`${night(sumOf((b) => b.needs === "refund"))} NIGHT`} />
+              <SideRow label="Earned here" value={`${night(sumOf((b) => b.earnedHere))} NIGHT`} last />
             </dl>
             <a href={href({ name: "mine" })} className="mt-1.5 text-sm font-medium text-link no-underline hover:text-link-hover">
               My bounties
@@ -248,7 +249,7 @@ function TwoKinds() {
       </div>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">
         <KindCard to={{ name: "post-work" }} title="Reviewed work" foot="Building, writing, design, events, community work">
-          Someone claims it or you pick an applicant, they deliver within a window, and you approve before they're paid. If you
+          Someone takes it or you pick an applicant, they deliver within a window, and you approve before they're paid. If you
           don't review in time, they're paid anyway.
         </KindCard>
         <KindCard to={{ name: "post-answer" }} title="Verified answer" foot="Puzzles, crypto challenges, verified data">
@@ -350,8 +351,8 @@ function BoardCard({ address }: { address: string }) {
 }
 
 export function WhatTheChainSees() {
-  const pub = ["The bounty: title, question, reward, deadline", "A hash of the right answer", "Its status: open, solved or refunded", "The answer, as ciphertext only the poster can open"];
-  const priv = ["Who posted or solved it: each bounty gets a new identity", "The answer itself", "Where the reward went", "Your wallet's keys and this browser's secrets"];
+  const pub = ["The bounty: title, question, reward, deadline", "A hash of the right answer", "The wallets that posted it and got paid, and the amount", "The answer, as ciphertext only the poster can open"];
+  const priv = ["The answer itself", "The work people deliver", "Who applied, and what you say to each other", "Your wallet's keys and this browser's secrets"];
   return (
     <section aria-labelledby="chain-sees" className="grid gap-x-12 gap-y-8 border-t border-line pt-10 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
       <div className="flex max-w-[380px] flex-col gap-2.5">
@@ -359,8 +360,8 @@ export function WhatTheChainSees() {
           What the chain sees
         </h2>
         <p className="m-0 text-muted">
-          Rewards are locked up front and paid by the contract, so nobody has to trust a promise to pay. Who solved a bounty, what
-          they answered, and where the money went stay off the public record.
+          Rewards are locked up front and paid by the contract, so nobody has to trust a promise to pay. Payments are in NIGHT, so
+          wallets and amounts are public. The answers and the work are not.
         </p>
         <a
           href="https://github.com/Kanasjnr/Midnight-private-bounties/blob/main/ARCHITECTURE.md#14-privacy-model"
@@ -410,12 +411,12 @@ function Welcome() {
       <header className="flex max-w-[680px] flex-col gap-5 pt-8 sm:pt-14">
         <span className="inline-flex w-fit items-center gap-2 rounded-full border border-line px-2.5 py-0.5 text-[13px] text-muted">
           <Lock aria-hidden="true" className="size-3 text-private" />
-          Private by default, on Midnight
+          Private answers, on Midnight
         </span>
         <h1 className="m-0 text-[34px] leading-[1.1] font-semibold tracking-tight sm:text-[44px]">Bounties that pay when the proof checks out</h1>
         <p className="m-0 text-[17px] text-muted">
-          Post work or a question with a reward. The contract holds the money and pays out only when the work is approved or the
-          answer is proved right, and nothing on chain says who was paid.
+          Post work or a question with a reward. The contract holds the money and pays out only when the work is accepted or the
+          answer is proved right. The answer itself stays between the two of you.
         </p>
         <div className="flex flex-wrap items-center gap-4 pt-2">
           {next ? <LinkButton href={href({ name: "setup" })} size="lg">{next}</LinkButton> : <span className="text-muted">Joining the board…</span>}

@@ -9,7 +9,6 @@ import { Contract as BountyPreimageContractClass } from './managed/bounty_preima
 import { Contract as BountyFactorContractClass } from './managed/bounty_factor/contract/index.js';
 import { Contract as BountySignedRecordContractClass } from './managed/bounty_signed_record/contract/index.js';
 import { Contract as BountyReviewedWorkContractClass } from './managed/bounty_reviewed_work/contract/index.js';
-import { Contract as TestTokenContractClass } from './managed/test_token/contract/index.js';
 import { bountyWitnesses } from './witnesses.js';
 
 export {
@@ -50,18 +49,12 @@ export {
   type ImpureCircuits as BountyReviewedWorkImpureCircuits,
 } from './managed/bounty_reviewed_work/contract/index.js';
 
-export {
-  Contract as TestTokenContract,
-  type ImpureCircuits as TestTokenImpureCircuits,
-} from './managed/test_token/contract/index.js';
-
 // fileURLToPath, not URL.pathname: the latter keeps %20 for spaces in the path.
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 export const bountyPreimageZkConfigPath = path.resolve(currentDir, 'managed', 'bounty_preimage');
 export const bountyFactorZkConfigPath = path.resolve(currentDir, 'managed', 'bounty_factor');
 export const bountySignedRecordZkConfigPath = path.resolve(currentDir, 'managed', 'bounty_signed_record');
 export const bountyReviewedWorkZkConfigPath = path.resolve(currentDir, 'managed', 'bounty_reviewed_work');
-export const testTokenZkConfigPath = path.resolve(currentDir, 'managed', 'test_token');
 
 export const CompiledBountyPreimageContract = CompiledContract.make(
   'BountyPreimageContract',
@@ -96,13 +89,4 @@ export const CompiledBountyReviewedWorkContract = CompiledContract.make(
 ).pipe(
   CompiledContract.withWitnesses(bountyWitnesses),
   CompiledContract.withCompiledFileAssets(bountyReviewedWorkZkConfigPath),
-);
-
-// Test-only: the reward token for local networks and testnets.
-export const CompiledTestTokenContract = CompiledContract.make(
-  'TestTokenContract',
-  TestTokenContractClass,
-).pipe(
-  CompiledContract.withVacantWitnesses,
-  CompiledContract.withCompiledFileAssets(testTokenZkConfigPath),
 );

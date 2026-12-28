@@ -1,6 +1,6 @@
 // Private Bounties: the signed-record template.
 //
-// A poster escrows a shielded reward and asks for a record of a given type,
+// A poster locks a reward in NIGHT and asks for a record of a given type,
 // signed by a given issuer, whose chosen field is at least a threshold: "a statement from this
 // bank showing income of at least X", say. A solver proves they hold such a
 // record, and in the same transaction the record is stored encrypted to the
@@ -17,7 +17,7 @@
 
 pragma language_version 0.29;
 import CompactStandardLibrary;
-import "escrow" prefix Escrow_;
+import "night_escrow" prefix Night_;
 import "deadline" prefix Deadline_;
 import "pseudonym" prefix Pseudonym_;
 import "ecdh" prefix Ecdh_;
@@ -27,7 +27,9 @@ import "schnorr" prefix Schnorr_;
 export enum Status { OPEN, SOLVED, REFUNDED }
 
 export struct Bounty {
-  poster: Bytes<32>;        // per-bounty pseudonym, not the wallet
+  poster: Bytes<32>;        // per-bounty pseudonym
+  reward: Uint<128>;        // in STAR, held in the contract's NIGHT balance while OPEN
+  refundTo: UserAddress;    // the wallet a refund goes to, fixed when it's posted
   posterPk: JubjubPoint;    // the poster's encryption key, b·G
   issuerPk: JubjubPoint;    // the record must carry this issuer's signature
   schema: Field;            // the record type: record[0] must equal this
@@ -43,26 +45,23 @@ export struct Delivery {
 }
 
 // What the board shows. Public, written once when the bounty is posted and
-// never changed. Nothing checks the text; the reward is the escrowed coin's
-// value, and the post time is checked against block time.
+// never changed. Nothing checks the text; the post time is checked against
+// block time.
 export struct Listing {
   title: Opaque<"string">;
   details: Opaque<"string">; // which record is wanted, and from whom
-  reward: Uint<128>;        // the reward as posted, still readable once it's paid out
   postedAt: Uint<64>;       // when it was posted: block time, to within 15 minutes
 }
 
-// The token rewards are paid in, the smallest reward, and how long a bounty
-// must stay open. Set once, at deploy time. The last two make spam lock up
+// The smallest reward, in STAR (a millionth of a NIGHT), and how long a bounty
+// must stay open. Set once, at deploy time. Both make spam lock up
 // capital for a while (second audit, L1).
-export sealed ledger rewardColor: Bytes<32>;
 export sealed ledger minReward: Uint<128>;
 export sealed ledger minWindow: Uint<64>;
 export ledger bounties: Map<Bytes<32>, Bounty>;
 // Kept apart from `bounties`, which `submit` and `refund` rewrite, so the text
 // is only written once.
 export ledger listings: Map<Bytes<32>, Listing>;
-export ledger escrows: Map<Bytes<32>, QualifiedShieldedCoinInfo>;
 export ledger deliveries: Map<Bytes<32>, Delivery>;
 
 witness localSecretKey(): Bytes<32>;
@@ -72,8 +71,7 @@ witness answer(): Vector<4, Field>;
 witness signature(): Schnorr_SchnorrSignature;
 witness ephemeralScalar(): Uint<248>;
 
-constructor(color: Bytes<32>, minimumReward: Uint<128>, minimumWindow: Uint<64>) {
-  rewardColor = disclose(color);
+constructor(minimumReward: Uint<128>, minimumWindow: Uint<64>) {
   minReward = disclose(minimumReward);
   minWindow = disclose(minimumWindow);
 }
@@ -113,7 +111,7 @@ export pure circuit bountyIdFor(salt: Bytes<32>, sk: Bytes<32>): Bytes<32> {
 
 // ---- Circuits ----
 
-export circuit postBounty(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: JubjubPoint,
+export circuit postBounty(salt: Bytes<32>, reward: Uint<128>, refundTo: UserAddress, posterPk: JubjubPoint,
                           issuerPk: JubjubPoint, schema: Field, field: Uint<8>,
                           threshold: Uint<64>, deadline: Uint<64>,
                           title: Opaque<"string">, details: Opaque<"string">,
@@ -128,12 +126,12 @@ export circuit postBounty(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: J
   Ecdh_assertValidPublicKey(disclose(posterPk));
   Ecdh_assertValidPublicKey(disclose(issuerPk));
 
-  assert(disclose(reward.value) > 0, "Reward has no value");
-  assert(disclose(reward.value) >= minReward, "Reward is below the minimum");
-  Escrow_receiveFresh(reward, rewardColor);
-  escrows.insertCoin(bountyId, disclose(reward), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+  assert(disclose(reward) >= minReward, "Reward is below the minimum");
+  Night_take(reward);
   bounties.insert(bountyId, Bounty {
     poster: disclose(Pseudonym_derive(pad(32, "bounty:poster"), bountyId, sk)),
+    reward: disclose(reward),
+    refundTo: disclose(refundTo),
     posterPk: disclose(posterPk),
     issuerPk: disclose(issuerPk),
     schema: disclose(schema),
@@ -143,12 +141,11 @@ export circuit postBounty(salt: Bytes<32>, reward: ShieldedCoinInfo, posterPk: J
     status: Status.OPEN
   });
   listings.insert(bountyId, Listing {
-    title: disclose(title), details: disclose(details),
-    reward: disclose(reward.value), postedAt: disclose(postedAt)
+    title: disclose(title), details: disclose(details), postedAt: disclose(postedAt)
   });
 }
 
-export circuit submit(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
+export circuit submit(id: Bytes<32>, to: UserAddress): [] {
   const bountyId = disclose(id);
   assert(bounties.member(bountyId), "No such bounty");
   const b = bounties.lookup(bountyId);
@@ -169,32 +166,25 @@ export circuit submit(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
     c: disclose(Cipher_encrypt4(record, Ecdh_sharedKey(e, b.posterPk, context), context))
   });
 
-  const first = Escrow_receiveFresh(stake, rewardColor);
-  Escrow_payMerged(first, escrows.lookup(bountyId), ownPublicKey());
-
   bounties.insert(bountyId, Bounty {
-    poster: b.poster, posterPk: b.posterPk, issuerPk: b.issuerPk, schema: b.schema, field: b.field,
+    poster: b.poster, reward: b.reward, refundTo: b.refundTo, posterPk: b.posterPk, issuerPk: b.issuerPk, schema: b.schema, field: b.field,
     threshold: b.threshold, deadline: b.deadline, status: Status.SOLVED
   });
-  escrows.remove(bountyId);
+  Night_pay(b.reward, to);
 }
 
-// `stake` is a fresh coin of the poster's own, merged first as in `submit`, so
-// the refund can't be linked to their wallet. It may be worth zero.
-export circuit refund(id: Bytes<32>, stake: ShieldedCoinInfo): [] {
+// After the deadline, an unsolved bounty's reward goes back. Anyone can send
+// this, but the money only goes to the wallet saved when it was posted.
+export circuit refund(id: Bytes<32>): [] {
   const bountyId = disclose(id);
   assert(bounties.member(bountyId), "No such bounty");
   const b = bounties.lookup(bountyId);
   assert(b.status == Status.OPEN, "Bounty is closed");
-  assert(b.poster == disclose(Pseudonym_derive(pad(32, "bounty:poster"), bountyId, localSecretKey())),
-         "Only the poster can refund");
   Deadline_assertExpired(b.deadline);
 
-  const first = Escrow_receiveFresh(stake, rewardColor);
-  Escrow_payMerged(first, escrows.lookup(bountyId), ownPublicKey());
   bounties.insert(bountyId, Bounty {
-    poster: b.poster, posterPk: b.posterPk, issuerPk: b.issuerPk, schema: b.schema, field: b.field,
+    poster: b.poster, reward: b.reward, refundTo: b.refundTo, posterPk: b.posterPk, issuerPk: b.issuerPk, schema: b.schema, field: b.field,
     threshold: b.threshold, deadline: b.deadline, status: Status.REFUNDED
   });
-  escrows.remove(bountyId);
+  Night_pay(b.reward, b.refundTo);
 }

@@ -1,6 +1,6 @@
 // One bounty. The solver's view checks the answer in the browser as it's
 // typed, then proves and submits it in one transaction. The poster's view
-// decrypts the delivered answer here, or claims the refund after the deadline.
+// decrypts the delivered answer here, or refunds the reward after the deadline.
 import { useState, type ReactNode } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { pureCircuits } from "@/midnight/contract";
@@ -9,21 +9,22 @@ import { COMMIT_LANDING,
   actionError,
   encodeAnswer,
   readAnswer,
-  freshCoin,
   refund,
   Status,
   submitAnswer,
   type BountyView,
 } from "@/midnight/private-bounties-api";
 import { statusOf } from "~/lib/board";
-import { ago, amount, dateTime, short, span } from "~/lib/format";
+import { ago, dateTime, night, short, span } from "~/lib/format";
 import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import { href, type Route } from "~/router";
 import { useTx } from "~/tx";
 import { useSession } from "~/session";
+import { HalfDone, useHalfDone } from "~/components/half-done";
 import { Loading } from "~/pages/board";
 import { TemplateBounty } from "~/pages/template-bounty";
 import { canBrowse } from "~/midnight/read-only";
+import { Address, Paid, Refund, usePayout } from "~/components/money";
 import { WalletGate } from "~/components/wallet-gate";
 import { Countdown } from "~/components/countdown";
 import { Amount, Button, Chip, CopyButton, cx, Dot, Facts, LinkButton, Panel, StatusText, Textarea, Visibility, Prose } from "~/components/ui";
@@ -38,7 +39,7 @@ export function BountyPage({ route }: { route: Extract<Route, { name: "bounty" }
   // A factor or signed-record bounty: same route, the template's own contract.
   const slot = Object.values(templates).find((t) => t.address === route.address);
   if (slot) {
-    if (!slot.state) return <Loading what="Reading the board from the indexer" error={slot.joinError} />;
+    if (!slot.state) return <Loading what="Reading the board from the indexer" error={slot.joinError ?? slot.stateError?.message ?? null} />;
     const v = slot.views.find((x) => x.idHex === route.id);
     if (!v) return <Elsewhere text="There's no bounty with this ID on this board." action="Back to the board" href={href({ name: "board" })} />;
     return <TemplateBounty slot={slot} v={v} />;
@@ -115,7 +116,7 @@ function Details({ b, extra }: { b: BountyView; extra?: [ReactNode, ReactNode][]
       <Facts
         rows={[
           ["Status", <StatusText {...s} />],
-          ["Reward", <Amount value={b.reward !== null ? amount(b.reward) : "–"} />],
+          ["Reward", <Amount value={night(b.reward)} />],
           [
             b.status === Status.OPEN ? (now < b.deadline ? "Ends" : "Ended") : "Deadline",
             <span className="flex flex-col items-end">
@@ -140,9 +141,11 @@ function Details({ b, extra }: { b: BountyView; extra?: [ReactNode, ReactNode][]
 }
 
 function SolverView({ b }: { b: BountyView }) {
-  const { state, deployment, boardAddress: address, now, colorHex, run, solvedHere, hidden } = useSession();
+  const { state, addressText, deployment, boardAddress: address, now, run, solvedHere, hidden } = useSession();
+  const payout = usePayout();
   const { proving } = useMidnightProviders();
   const tx = useTx();
+  const half = useHalfDone(b.idHex);
   const [answer, setAnswer] = useState("");
   const { contract, providers, busy } = deployment;
   if (!state || !address) return null;
@@ -163,8 +166,11 @@ function SolverView({ b }: { b: BountyView }) {
           : { tone: "warn", text: err };
 
   const submit = async () => {
-    if (!contract || !providers || !colorHex) return;
-    const ok = await run("Submitting answer", title, () => submitAnswer(contract, providers, address, b.id, answer, colorHex, () => tx.report("waiting")), {
+    if (!contract || !providers) return;
+    const ok = await run("Submitting answer", title, () => payout(b.idHex, (to) => submitAnswer(contract, providers, address, b.id, answer, to, (at) => {
+      half.mark(at);
+      tx.report("waiting", Number(at + 20n) * 1000);
+    }, () => tx.report("resending"))), {
       href: () => href({ name: "bounty", address, id: b.idHex }),
     });
     if (ok) {
@@ -179,14 +185,14 @@ function SolverView({ b }: { b: BountyView }) {
       crumb={{ name: "board" }}
       aside={
         <>
-          <Details b={b} extra={[["Poster", <span>Anonymous <span className="text-faint">(a new identity per bounty)</span></span>]]} />
+          <Details b={b} extra={[["Refunds go to", <Address tight text={addressText(b.refundTo)} />]]} />
           <section aria-labelledby="vis" className="flex flex-col gap-3">
             <h2 id="vis" className="m-0 text-[15px] font-semibold">
               When you solve it
             </h2>
             <Visibility
-              pub="That it was solved and paid, and your answer as ciphertext"
-              priv="Your answer (only the poster can decrypt it), your identity, and where the reward lands"
+              pub="That it was solved, your wallet address, the amount, and your answer as ciphertext"
+              priv="Your answer. Only the poster can decrypt it"
             />
           </section>
           <div className="flex flex-col gap-1 text-sm">
@@ -212,25 +218,22 @@ function SolverView({ b }: { b: BountyView }) {
         <p className="m-0 text-muted">
           The poster published a hash of the right answer. Your browser compares your answer with it first. Your machine then makes
           a zero-knowledge proof that it matches, and the contract checks the proof, never the answer. In the same transaction,
-          your answer is stored encrypted to the poster and the reward is paid to you.
+          your answer is stored encrypted to the poster and the reward goes straight to your wallet.
         </p>
       </section>
 
       {solvedByMe && b.status === Status.SOLVED ? (
-        <Panel tone="ok" className="flex flex-col gap-1 px-5 py-4">
-          <span className="font-medium">You solved it</span>
-          <span className="text-sm text-fg-2">
-            {b.reward !== null ? `${amount(b.reward)} TEST` : "The reward"} went to your shielded balance. It shows in your wallet once it
-            has synced.
-          </span>
-        </Panel>
+        <Paid title="You solved it" idHex={b.idHex} reward={b.reward}>
+          There's nothing to claim.
+        </Paid>
       ) : closed ? (
         <Panel className="px-5 py-4 text-muted">
-          {b.status === Status.SOLVED ? "Someone already solved this one." : b.status === Status.REFUNDED ? "The poster took the reward back." : "The deadline has passed, so it can't be solved any more."}
+          {b.status === Status.SOLVED ? "Someone already solved this one." : b.status === Status.REFUNDED ? "Nobody solved it, and the reward was refunded to the poster." : "The deadline has passed, so it can't be solved any more."}
         </Panel>
       ) : (
         <WalletGate doing="solve it">
         <section aria-labelledby="answer-label" className="flex flex-col gap-3">
+          {half.at !== null && busy === null && <HalfDone at={half.at} now={now} answer="Type the same answer again" />}
           <div className={cx("flex flex-col rounded-lg border bg-surface", err === null ? "border-ok-line" : "border-line")}>
             <label id="answer-label" htmlFor="answer" className="px-4 pt-3 text-sm font-medium">
               Your answer
@@ -259,20 +262,22 @@ function SolverView({ b }: { b: BountyView }) {
             </p>
           )}
           <p className="m-0 text-sm text-faint">
-            It takes two approvals in your wallet, about {span(state.commitDelay + COMMIT_LANDING)} apart: first you commit to your answer without
-            showing it, then you submit it. That's what stops the poster from reading your answer on its way in and claiming the
-            reward first. Keep this tab open. You only need DUST for the fees.
+            Two approvals in your wallet, about {span(state.commitDelay + COMMIT_LANDING)} apart, so nobody can copy your answer. If it's right,
+            the {night(b.reward)} NIGHT goes to your wallet with the second one. Keep this tab open. You need a few DUST for the fees, and no NIGHT.
           </p>
         </section>
         </WalletGate>
+      )}
+      {b.status === Status.OPEN && now >= b.deadline && contract && (
+        <Refund reward={b.reward} refundTo={b.refundTo} mine={false} title={title} disabled={actionError("refund", state, b, now) !== null} onRefund={() => refund(contract, b.id)} />
       )}
     </Layout>
   );
 }
 
 function PosterView({ b }: { b: BountyView }) {
-  const { state, deployment, now, colorHex, ps, run, read } = useSession();
-  const { contract, address, busy } = deployment;
+  const { state, addressText, deployment, now, ps, read } = useSession();
+  const { contract, address } = deployment;
   const [plain, setPlain] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   if (!state || !address) return null;
@@ -319,8 +324,8 @@ function PosterView({ b }: { b: BountyView }) {
               Key for this bounty
             </h2>
             <span className="text-muted">
-              Derived from the seed in this browser's encrypted store. It's what reads the answer and claims the refund, so clearing
-              this site's data, or losing the passphrase, loses it.
+              Kept in this browser. It's what lets you read the answer, so clearing this site's data, or losing the passphrase, loses
+              it. You don't need it for a refund.
             </span>
           </section>
         </>
@@ -357,29 +362,7 @@ function PosterView({ b }: { b: BountyView }) {
         </section>
       )}
 
-      {expired && (
-        <section aria-labelledby="rf" className="flex flex-col gap-3">
-          <h2 id="rf" className="m-0 text-lg font-semibold">
-            Nobody solved it before the deadline
-          </h2>
-          <p className="m-0 text-muted">The reward is still held by the contract. Only you can take it back, and it returns to your shielded balance.</p>
-          <div>
-            <Button
-              size="lg"
-              disabled={refundErr !== null || busy !== null || !contract}
-              busy={busy === "Claiming refund"}
-              onClick={() =>
-                void run("Claiming refund", title, async () => {
-                  if (!contract || !colorHex) throw new Error("Not joined to this board");
-                  return refund(contract, b.id, freshCoin(colorHex, 0n));
-                })
-              }
-            >
-              Refund {b.reward !== null ? `${amount(b.reward)} TEST` : ""}
-            </Button>
-          </div>
-        </section>
-      )}
+      {expired && <Refund reward={b.reward} refundTo={b.refundTo} mine title={title} disabled={refundErr !== null || !contract} onRefund={() => refund(contract!, b.id)} />}
 
       {b.status === Status.OPEN && !expired && (
         <section aria-labelledby="wt" className="flex flex-col gap-3">
@@ -388,7 +371,7 @@ function PosterView({ b }: { b: BountyView }) {
           </h2>
           <p className="m-0 text-muted">
             The reward is locked in the contract until someone solves it or the deadline passes, in {span(b.deadline - now)}. You can't
-            cancel early. If nobody solves it, you can take it back here.
+            cancel early. If nobody solves it, the refund appears here.
           </p>
           <div className="flex items-center gap-2 text-sm">
             <span className="text-muted">Link to share</span>
@@ -398,7 +381,7 @@ function PosterView({ b }: { b: BountyView }) {
       )}
 
       {b.status === Status.REFUNDED && (
-        <Panel className="px-5 py-4 text-muted">You took the reward back after the deadline.</Panel>
+        <Panel className="px-5 py-4 text-muted">{night(b.reward)} NIGHT is back in the wallet you posted from. <Address text={addressText(b.refundTo)} /></Panel>
       )}
     </Layout>
   );

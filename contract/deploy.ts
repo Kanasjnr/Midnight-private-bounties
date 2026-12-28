@@ -166,15 +166,27 @@ export async function deployImmutable(
     providers.config.networkId,
     new Date(Date.now() + ttlSeconds * 1000),
   );
-  const result = await submitTx(providers, { unprovenTx: LedgerTransaction.seal('v9', 'Unproven', tx) });
+  // The keys go first: if the wait below gives up and the deploy lands later,
+  // the board can still be opened with them.
+  const { privateStateId } = options;
+  if (privateStateId !== undefined) {
+    await providers.privateStateProvider.forContract(address).set(privateStateId, draft.private.initialPrivateState);
+  }
+  let sent = false;
+  const midnightProvider = Object.create(providers.midnightProvider);
+  midnightProvider.submitTx = async (t: unknown) => {
+    const txId = await providers.midnightProvider.submitTx(t);
+    sent = true;
+    return txId;
+  };
+  const result = await submitTx({ ...providers, midnightProvider }, { unprovenTx: LedgerTransaction.seal('v9', 'Unproven', tx) }).catch((cause: unknown) => {
+    if (!sent) throw cause;
+    throw new Error(`The new contract was sent, but hasn't shown up yet. Before making another, try opening it in a few minutes: ${address}`, { cause });
+  });
   if (result.status !== SucceedEntirely) throw new Error(`The deploy of ${address} failed: ${result.status}`);
 
   // The board exists from here on, so nothing below may lose its address.
-  const { privateStateId } = options;
   try {
-    if (privateStateId !== undefined) {
-      await providers.privateStateProvider.forContract(address).set(privateStateId, draft.private.initialPrivateState);
-    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return await retry<any>(() =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

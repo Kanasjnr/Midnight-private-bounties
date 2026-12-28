@@ -2,7 +2,7 @@
 // in compact-runtime with no network and no proofs. Fast enough for every edit.
 
 import { describe, expect, it } from 'vitest';
-import { Sim, assertNotInPublicState, expectRejects } from './sim.js';
+import { Sim, assertNotInPublicState, expectRejects, walletOf } from './sim.js';
 import {
   Contract,
   ledger,
@@ -14,14 +14,13 @@ import { bountyWitnesses, createBountyPrivateState, randomScalar } from '../../c
 import { posterKeyFor } from '../../contract/keys.js';
 
 const REWARD = 100n;
-const STAKE = 10n;
 // The deploy-time minimums. Most tests use short deadlines, so no minimum window.
 const MIN_REWARD = 1n;
 const MIN_WINDOW = 0n;
 const COMMIT_DELAY = 60n;
 const TITLE = 'Name the ship in the bottle';
 const DETAILS = 'What was the ship in the bottle on the mantel called? One word, as on its label. ⛵';
-const POSTER_PK = 'b0'.repeat(32); // coin public keys, hex
+const POSTER_PK = 'b0'.repeat(32); // coin public keys, hex, and the wallets' NIGHT addresses too
 const SOLVER_PK = 'a0'.repeat(32);
 const OTHER_PK = 'c0'.repeat(32);
 
@@ -36,9 +35,8 @@ const fieldBytes = (x: bigint): Uint8Array => {
   return b;
 };
 
-const color = rand32();
-const otherColor = rand32();
-const freshCoin = (value: bigint, c: Uint8Array = color) => ({ nonce: rand32(), color: c, value });
+const POSTER = walletOf(POSTER_PK);
+const SOLVER = walletOf(SOLVER_PK);
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
 
@@ -52,7 +50,7 @@ async function setup(minReward = MIN_REWARD, minWindow = MIN_WINDOW) {
     contract: new Contract(bountyWitnesses),
     ledger,
     privateState: createBountyPrivateState(posterSk),
-    args: [color, minReward, minWindow, COMMIT_DELAY],
+    args: [minReward, minWindow, COMMIT_DELAY],
     coinPublicKey: POSTER_PK,
   });
 
@@ -68,9 +66,8 @@ async function setup(minReward = MIN_REWARD, minWindow = MIN_WINDOW) {
   const idFor = (salt: Uint8Array) => pureCircuits.bountyIdFor(salt, posterSk);
   const post = async (deadline: bigint = nowSec() + 3600n) => {
     const salt = rand32();
-    const reward = freshCoin(REWARD);
-    await asPoster().call('postBounty', salt, reward, pureCircuits.posterPublicKey(posterKey), target, deadline, TITLE, DETAILS, nowSec());
-    return { id: idFor(salt), salt, reward };
+    await asPoster().call('postBounty', salt, REWARD, POSTER, pureCircuits.posterPublicKey(posterKey), target, deadline, TITLE, DETAILS, nowSec());
+    return { id: idFor(salt), salt };
   };
   /** The solver's first step, at block time `at`. Returns when the commitment is usable. */
   const commit = async (id: Uint8Array, ans = answer, sk = solverSk, at = nowSec(), usableAt = at + COMMIT_DELAY) => {
@@ -83,57 +80,50 @@ async function setup(minReward = MIN_REWARD, minWindow = MIN_WINDOW) {
     return usableAt;
   };
   /** Both steps: commit now, then submit as soon as the commitment is usable. */
-  const solve = async (id: Uint8Array, stake = freshCoin(STAKE), ans = answer, pk = SOLVER_PK, sk = solverSk) => {
+  const solve = async (id: Uint8Array, ans = answer, pk = SOLVER_PK, sk = solverSk) => {
     const usableAt = await commit(id, ans, sk);
     sim.time = usableAt;
     try {
-      return await asSolver(ans, pk, sk).call('submit', id, stake, usableAt);
+      return await asSolver(ans, pk, sk).call('submit', id, walletOf(pk), usableAt);
     } finally {
       sim.time = undefined;
     }
   };
-  /** Coin outputs of the last call that pay `pk` exactly `value`. */
-  const paid = (pk: string, value: bigint) =>
-    (sim.lastContext?.callContext.currentZswapLocalState?.outputs ?? []).filter(
-      (o) => o.recipient.is_left && hex(o.recipient.left.bytes) === pk && o.coinInfo.value === value,
-    );
+  /** The last call's payments of exactly `value` to `pk`. */
+  const paid = (pk: string, value: bigint) => sim.night().paid.filter((p) => p.to === pk && p.amount === value);
 
   return { sim, posterSk, solverSk, posterKey, answer, target, asPoster, asSolver, idFor, post, paid, commit, solve };
 }
 
 describe('bounty_preimage (in memory)', () => {
-  it('deploys with the reward token color', async () => {
+  it('deploys empty', async () => {
     const { sim } = await setup();
-    expect(hex(sim.ledger().rewardColor)).toEqual(hex(color));
     expect(sim.ledger().bounties.isEmpty()).toBe(true);
   });
 
   describe('postBounty', () => {
-    it('escrows the reward and records an open bounty under a pseudonym', async () => {
+    it('takes the reward in NIGHT and records an open bounty under a pseudonym', async () => {
       const f = await setup();
-      const { id, reward } = await f.post();
+      const { id } = await f.post();
+      expect(f.sim.night()).toEqual({ taken: REWARD, paid: [] });
       const l = f.sim.ledger();
       const b = l.bounties.lookup(id);
       expect(b.status).toEqual(Status.OPEN);
       expect(b.target).toEqual(f.target);
-      // The reward coin is public by design (whoever solves it must spend it).
-      expect(hex(l.escrows.lookup(id).nonce)).toEqual(hex(reward.nonce));
-      expect(l.escrows.lookup(id).value).toEqual(REWARD);
-      // The listing's reward is the escrowed coin's value (second audit, S4).
-      expect(l.listings.lookup(id).reward).toEqual(l.escrows.lookup(id).value);
+      expect(b.reward).toEqual(REWARD);
+      expect(hex(b.refundTo.bytes)).toEqual(POSTER_PK);
       // The poster is a pseudonym, not their secret.
       expect(hex(b.poster)).not.toEqual(hex(f.posterSk));
     });
 
-    it('stores the title, details and reward once, as posted', async () => {
+    it('stores the title and details once, and keeps showing the reward', async () => {
       const f = await setup();
       const { id } = await f.post();
-      const posted = { title: TITLE, details: DETAILS, reward: REWARD };
+      const posted = { title: TITLE, details: DETAILS };
       expect(f.sim.ledger().listings.lookup(id)).toMatchObject(posted);
-      // Solving rewrites the bounty record and removes the escrow, not the
-      // listing, so the board can still show what was paid.
-      await f.solve(id, freshCoin(STAKE));
-      expect(f.sim.ledger().escrows.member(id)).toBe(false);
+      // Solving rewrites the bounty record, not the listing.
+      await f.solve(id);
+      expect(f.sim.ledger().bounties.lookup(id).reward).toEqual(REWARD);
       expect(f.sim.ledger().listings.lookup(id)).toMatchObject(posted);
     });
 
@@ -142,7 +132,7 @@ describe('bounty_preimage (in memory)', () => {
       const pk = pureCircuits.posterPublicKey(f.posterKey);
       const soon = nowSec() + 3600n;
       const post = (postedAt: bigint, salt = rand32()) =>
-        f.asPoster().call('postBounty', salt, freshCoin(REWARD), pk, f.target, soon, TITLE, DETAILS, postedAt);
+        f.asPoster().call('postBounty', salt, REWARD, POSTER, pk, f.target, soon, TITLE, DETAILS, postedAt);
       await expectRejects(() => post(nowSec() + 60n), 'Post time is in the future');
       // Exactly 15 minutes old is already too old (second audit, S4).
       await expectRejects(() => post(nowSec() - 900n), 'Post time is too old');
@@ -156,7 +146,7 @@ describe('bounty_preimage (in memory)', () => {
       const f = await setup();
       const pk = pureCircuits.posterPublicKey(f.posterKey);
       const post = (details: string, salt = rand32()) =>
-        f.asPoster().call('postBounty', salt, freshCoin(REWARD), pk, f.target, nowSec() + 3600n, '', details, nowSec());
+        f.asPoster().call('postBounty', salt, REWARD, POSTER, pk, f.target, nowSec() + 3600n, '', details, nowSec());
       const salt = rand32();
       const long = 'ζ'.repeat(2000);
       await post(long, salt);
@@ -172,7 +162,7 @@ describe('bounty_preimage (in memory)', () => {
       const pk = pureCircuits.posterPublicKey(f.posterKey);
       const now = nowSec();
       const post = (reward: bigint, deadline: bigint) =>
-        f.asPoster().call('postBounty', rand32(), freshCoin(reward), pk, f.target, deadline, TITLE, DETAILS, now);
+        f.asPoster().call('postBounty', rand32(), reward, POSTER, pk, f.target, deadline, TITLE, DETAILS, now);
       await expectRejects(() => post(49n, now + 7200n), 'Reward is below the minimum');
       await expectRejects(() => post(50n, now + 3599n), 'Deadline is too soon');
       await post(50n, now + 3600n);
@@ -189,10 +179,10 @@ describe('bounty_preimage (in memory)', () => {
       // A squatter who copies the pending post, salt included, gets a bounty
       // under their own secret, which is a different ID.
       f.sim.as(OTHER_PK).privateState = createBountyPrivateState(rand32());
-      await f.sim.call('postBounty', salt, freshCoin(REWARD), pk, f.target, soon, TITLE, DETAILS, nowSec());
+      await f.sim.call('postBounty', salt, REWARD, POSTER, pk, f.target, soon, TITLE, DETAILS, nowSec());
       expect(f.sim.ledger().bounties.member(victimId)).toBe(false);
       // So the poster's own post still lands, under the ID they expected.
-      await f.asPoster().call('postBounty', salt, freshCoin(REWARD), pk, f.target, soon, TITLE, DETAILS, nowSec());
+      await f.asPoster().call('postBounty', salt, REWARD, POSTER, pk, f.target, soon, TITLE, DETAILS, nowSec());
       expect(f.sim.ledger().bounties.member(victimId)).toBe(true);
       expect(f.sim.ledger().bounties.size()).toEqual(2n);
     });
@@ -203,15 +193,16 @@ describe('bounty_preimage (in memory)', () => {
       await f.post(nowSec() + 63_000_000n);
     });
 
-    it('rejects a duplicate id, the wrong token, an empty coin and a past deadline', async () => {
+    it('rejects a duplicate id, an empty reward and a past deadline', async () => {
       const f = await setup();
       const { salt } = await f.post();
       const pk = pureCircuits.posterPublicKey(f.posterKey);
       const soon = nowSec() + 3600n;
-      await expectRejects(() => f.asPoster().call('postBounty', salt, freshCoin(REWARD), pk, f.target, soon, TITLE, DETAILS, nowSec()), 'Bounty already exists');
-      await expectRejects(() => f.asPoster().call('postBounty', rand32(), freshCoin(REWARD, otherColor), pk, f.target, soon, TITLE, DETAILS, nowSec()), 'Wrong token');
-      await expectRejects(() => f.asPoster().call('postBounty', rand32(), freshCoin(0n), pk, f.target, soon, TITLE, DETAILS, nowSec()), 'Reward has no value');
-      await expectRejects(() => f.asPoster().call('postBounty', rand32(), freshCoin(REWARD), pk, f.target, nowSec() - 1n, TITLE, DETAILS, nowSec()), 'Deadline has passed');
+      await expectRejects(() => f.asPoster().call('postBounty', salt, REWARD, POSTER, pk, f.target, soon, TITLE, DETAILS, nowSec()), 'Bounty already exists');
+      await expectRejects(() => f.asPoster().call('postBounty', rand32(), 0n, POSTER, pk, f.target, soon, TITLE, DETAILS, nowSec()), 'Reward is below the minimum');
+      const free = await setup(0n);
+      await expectRejects(() => free.asPoster().call('postBounty', rand32(), 0n, POSTER, pk, free.target, soon, TITLE, DETAILS, nowSec()), 'Reward has no value');
+      await expectRejects(() => f.asPoster().call('postBounty', rand32(), REWARD, POSTER, pk, f.target, nowSec() - 1n, TITLE, DETAILS, nowSec()), 'Deadline has passed');
     });
   });
 
@@ -223,14 +214,14 @@ describe('bounty_preimage (in memory)', () => {
       const ids = salts.map(f.idFor);
       for (const [i, id] of ids.entries()) {
         const b = await posterKeyFor(seed, f.sim.address, id);
-        await f.asPoster().call('postBounty', salts[i], freshCoin(REWARD), pureCircuits.posterPublicKey(b), f.target, nowSec() + 3600n, TITLE, DETAILS, nowSec());
+        await f.asPoster().call('postBounty', salts[i], REWARD, POSTER, pureCircuits.posterPublicKey(b), f.target, nowSec() + 3600n, TITLE, DETAILS, nowSec());
       }
       const [b1, b2] = ids.map((id) => f.sim.ledger().bounties.lookup(id));
       expect(hex(b1.poster)).not.toEqual(hex(b2.poster));
       expect(b1.posterPk.x).not.toEqual(b2.posterPk.x);
 
       // The poster still decrypts each delivery with that bounty's own key.
-      await f.solve(ids[1], freshCoin(STAKE));
+      await f.solve(ids[1]);
       const key = await posterKeyFor(seed, f.sim.address, ids[1]);
       expect(pureCircuits.decrypt(f.sim.ledger().deliveries.lookup(ids[1]), key, ids[1])).toEqual(f.answer);
     });
@@ -239,9 +230,9 @@ describe('bounty_preimage (in memory)', () => {
       const f = await setup();
       const soon = nowSec() + 3600n;
       // The identity point would make every shared key public.
-      await expectRejects(() => f.asPoster().call('postBounty', rand32(), freshCoin(REWARD), { x: 0n, y: 1n }, f.target, soon, TITLE, DETAILS, nowSec()), 'Invalid public key');
+      await expectRejects(() => f.asPoster().call('postBounty', rand32(), REWARD, POSTER, { x: 0n, y: 1n }, f.target, soon, TITLE, DETAILS, nowSec()), 'Invalid public key');
       // A point that is not on the curve can't be used at all.
-      await expectRejects(() => f.asPoster().call('postBounty', rand32(), freshCoin(REWARD), { x: 1n, y: 2n }, f.target, soon, TITLE, DETAILS, nowSec()));
+      await expectRejects(() => f.asPoster().call('postBounty', rand32(), REWARD, POSTER, { x: 1n, y: 2n }, f.target, soon, TITLE, DETAILS, nowSec()));
       expect(f.sim.ledger().bounties.size()).toEqual(0n);
     });
   });
@@ -250,13 +241,12 @@ describe('bounty_preimage (in memory)', () => {
     it('pays the solver, stores the answer encrypted to the poster, and closes the bounty', async () => {
       const f = await setup();
       const { id } = await f.post();
-      await f.solve(id, freshCoin(STAKE));
+      await f.solve(id);
       const l = f.sim.ledger();
 
       expect(l.bounties.lookup(id).status).toEqual(Status.SOLVED);
-      expect(l.escrows.member(id)).toBe(false);
-      // One payout coin: the reward plus the solver's own coin back, to the solver.
-      expect(f.paid(SOLVER_PK, REWARD + STAKE)).toHaveLength(1);
+      // The reward, all of it, to the solver's wallet and nowhere else.
+      expect(f.sim.night()).toEqual({ taken: 0n, paid: [{ to: SOLVER_PK, amount: REWARD }] });
 
       const d: Delivery = l.deliveries.lookup(id);
       expect(d.c).not.toEqual(f.answer);
@@ -264,47 +254,37 @@ describe('bounty_preimage (in memory)', () => {
       expect(pureCircuits.decrypt(d, f.posterKey + 1n, id)).not.toEqual(f.answer);
     });
 
-    it('pays a solver who brings a zero-value coin (spike Q12)', async () => {
-      const f = await setup();
-      const { id } = await f.post();
-      await f.solve(id, freshCoin(0n));
-      expect(f.sim.ledger().bounties.lookup(id).status).toEqual(Status.SOLVED);
-      // The payout is the reward alone: the solver's coin added nothing.
-      expect(f.paid(SOLVER_PK, REWARD)).toHaveLength(1);
-    });
-
     it('uses a fresh key exchange every time', async () => {
       const a = await setup();
       const { id: id1 } = await a.post();
-      await a.solve(id1, freshCoin(STAKE));
+      await a.solve(id1);
       const { id: id2 } = await a.post();
-      await a.solve(id2, freshCoin(STAKE));
+      await a.solve(id2);
       const d1 = a.sim.ledger().deliveries.lookup(id1);
       const d2 = a.sim.ledger().deliveries.lookup(id2);
       expect(d1.ephemeralPk.x).not.toEqual(d2.ephemeralPk.x);
       expect(d1.c).not.toEqual(d2.c);
     });
 
-    it('rejects a wrong answer, an unknown bounty, the wrong token and a closed bounty', async () => {
+    it('rejects a wrong answer, an unknown bounty and a closed bounty', async () => {
       const f = await setup();
       const { id } = await f.post();
       const wrong = [...f.answer];
       wrong[0] += 1n;
-      await expectRejects(() => f.solve(id, freshCoin(STAKE), wrong), 'Wrong answer');
-      await expectRejects(() => f.solve(rand32(), freshCoin(STAKE)), 'No such bounty');
-      await expectRejects(() => f.solve(id, freshCoin(STAKE, otherColor)), 'Wrong token');
+      await expectRejects(() => f.solve(id, wrong), 'Wrong answer');
+      await expectRejects(() => f.solve(rand32()), 'No such bounty');
       // A rejected call changes nothing.
       expect(f.sim.ledger().bounties.lookup(id).status).toEqual(Status.OPEN);
       expect(f.sim.ledger().deliveries.member(id)).toBe(false);
 
-      await f.solve(id, freshCoin(STAKE));
-      await expectRejects(() => f.solve(id, freshCoin(STAKE), f.answer, OTHER_PK, rand32()), 'Bounty is closed');
+      await f.solve(id);
+      await expectRejects(() => f.solve(id, f.answer, OTHER_PK, rand32()), 'Bounty is closed');
     });
 
     it('rejects a submission after the deadline', async () => {
       const f = await setup();
       const { id } = await f.post(nowSec() + 30n); // before the commitment is usable
-      await expectRejects(() => f.solve(id, freshCoin(STAKE)), 'Deadline has passed');
+      await expectRejects(() => f.solve(id), 'Deadline has passed');
     });
   });
 
@@ -317,11 +297,11 @@ describe('bounty_preimage (in memory)', () => {
       // the same answer, first without a commitment, then with a fresh one.
       f.sim.time = usableAt;
       const asPosterWithAnswer = () => f.asSolver(f.answer, POSTER_PK, f.posterSk);
-      await expectRejects(() => asPosterWithAnswer().call('submit', id, freshCoin(0n), usableAt), 'Commit to this answer first');
+      await expectRejects(() => asPosterWithAnswer().call('submit', id, POSTER, usableAt), 'Commit to this answer first');
       const late = await f.commit(id, f.answer, f.posterSk, usableAt);
       f.sim.time = usableAt + COMMIT_DELAY - 1n;
-      await expectRejects(() => asPosterWithAnswer().call('submit', id, freshCoin(0n), late), 'The commitment is too recent');
-      await f.asSolver().call('submit', id, freshCoin(0n), usableAt);
+      await expectRejects(() => asPosterWithAnswer().call('submit', id, POSTER, late), 'The commitment is too recent');
+      await f.asSolver().call('submit', id, SOLVER, usableAt);
       expect(f.paid(SOLVER_PK, REWARD)).toHaveLength(1);
     });
 
@@ -357,6 +337,26 @@ describe('bounty_preimage (in memory)', () => {
       f.sim.priced(pending)(f.sim.snapshot());
     });
 
+    it('a poster can stop a pending submit by growing the board, but it lands when sent again, before their copy is usable (fourth audit, H1)', async () => {
+      const f = await setup();
+      const { id } = await f.post();
+      const usableAt = await f.commit(id);
+      const ready = f.sim.snapshot();
+      f.sim.time = usableAt;
+      await f.asSolver().call('submit', id, SOLVER, usableAt);
+      const pending = f.sim.lastTranscript();
+      f.sim.restore(ready);
+      const check = f.sim.priced(pending);
+      check(ready);
+      // The poster has read the answer: filler, then their own commitment to it.
+      for (let i = 0; i < 6; i++) await f.commit(id, f.answer, rand32(), usableAt);
+      const copyUsableAt = await f.commit(id, f.answer, f.posterSk, usableAt);
+      expect(() => check(f.sim.snapshot())).toThrow(/ran out of gas budget/);
+      f.sim.time = copyUsableAt - 1n;
+      await f.asSolver().call('submit', id, SOLVER, usableAt);
+      expect(f.sim.night().paid).toEqual([{ to: Buffer.from(SOLVER.bytes).toString('hex'), amount: REWARD }]);
+    });
+
     it('needs the full delay, whatever time is claimed', async () => {
       const f = await setup();
       const { id } = await f.post();
@@ -365,9 +365,9 @@ describe('bounty_preimage (in memory)', () => {
       await expectRejects(() => f.commit(id, f.answer, f.solverSk, now, 0n), 'usable too soon');
       const usableAt = await f.commit(id, f.answer, f.solverSk, now);
       // Naming an earlier time than the one committed to doesn't help.
-      await expectRejects(() => f.asSolver().call('submit', id, freshCoin(0n), now), 'Commit to this answer first');
+      await expectRejects(() => f.asSolver().call('submit', id, SOLVER, now), 'Commit to this answer first');
       f.sim.time = usableAt - 1n;
-      await expectRejects(() => f.asSolver().call('submit', id, freshCoin(0n), usableAt), 'The commitment is too recent');
+      await expectRejects(() => f.asSolver().call('submit', id, SOLVER, usableAt), 'The commitment is too recent');
     });
 
     it('binds the answer, the bounty and the solver, and cannot be postponed by a copy', async () => {
@@ -378,15 +378,15 @@ describe('bounty_preimage (in memory)', () => {
       // Somebody copies the pending digest with a time years away.
       await f.sim.call('commit', pureCircuits.commitmentFor(id, f.solverSk, f.answer), usableAt + 100_000_000n);
       f.sim.time = usableAt;
-      await expectRejects(() => f.asSolver().call('submit', other, freshCoin(0n), usableAt), 'Commit to this answer first');
-      await expectRejects(() => f.asSolver(f.answer, OTHER_PK, rand32()).call('submit', id, freshCoin(0n), usableAt), 'Commit to this answer first');
-      await f.asSolver().call('submit', id, freshCoin(0n), usableAt);
+      await expectRejects(() => f.asSolver().call('submit', other, SOLVER, usableAt), 'Commit to this answer first');
+      await expectRejects(() => f.asSolver(f.answer, OTHER_PK, rand32()).call('submit', id, SOLVER, usableAt), 'Commit to this answer first');
+      await f.asSolver().call('submit', id, SOLVER, usableAt);
       expect(f.sim.ledger().bounties.lookup(id).status).toEqual(Status.SOLVED);
     });
 
     it('is deployed with a delay of a second to an hour', async () => {
       const deploy = (delay: bigint) =>
-        Sim.deploy({ contract: new Contract(bountyWitnesses), ledger, privateState: createBountyPrivateState(rand32()), args: [color, 1n, 0n, delay] });
+        Sim.deploy({ contract: new Contract(bountyWitnesses), ledger, privateState: createBountyPrivateState(rand32()), args: [1n, 0n, delay] });
       await expectRejects(() => deploy(0n), 'Commit delay must be');
       await expectRejects(() => deploy(3601n), 'Commit delay must be');
       await deploy(3600n);
@@ -397,56 +397,107 @@ describe('bounty_preimage (in memory)', () => {
     it('returns the reward to the poster after the deadline', async () => {
       const f = await setup();
       const { id } = await f.post(nowSec() + 2n);
-      await expectRejects(() => f.asPoster().call('refund', id, freshCoin(0n)), 'Deadline has not passed');
+      await expectRejects(() => f.asPoster().call('refund', id), 'Deadline has not passed');
       await sleep(3000);
-      await expectRejects(() => f.asSolver().call('refund', id, freshCoin(0n)), 'Only the poster can refund');
 
-      await f.asPoster().call('refund', id, freshCoin(0n));
+      await f.asPoster().call('refund', id);
       const l = f.sim.ledger();
       expect(l.bounties.lookup(id).status).toEqual(Status.REFUNDED);
-      expect(l.escrows.member(id)).toBe(false);
       expect(l.listings.lookup(id).title).toEqual(TITLE);
-      expect(f.paid(POSTER_PK, REWARD)).toHaveLength(1);
-      await expectRejects(() => f.asPoster().call('refund', id, freshCoin(0n)), 'Bounty is closed');
+      expect(f.sim.night()).toEqual({ taken: 0n, paid: [{ to: POSTER_PK, amount: REWARD }] });
+      await expectRejects(() => f.asPoster().call('refund', id), 'Bounty is closed');
     });
 
-    it('pays a coin that can\'t be worked out from the public escrow (review F3)', async () => {
-      // Two boards escrow the very same coin. Paid straight from the escrow,
-      // both refunds would carry the same nonce, which anyone could compute.
-      const reward = freshCoin(REWARD);
-      const nonces: string[] = [];
-      for (let i = 0; i < 2; i++) {
-        const f = await setup();
-        const salt = rand32();
-        await f.asPoster().call('postBounty', salt, reward, pureCircuits.posterPublicKey(f.posterKey), f.target, nowSec() + 2n, TITLE, DETAILS, nowSec());
-        await sleep(3000);
-        await f.asPoster().call('refund', f.idFor(salt), freshCoin(STAKE));
-        const [payout] = f.paid(POSTER_PK, REWARD + STAKE);
-        nonces.push(hex(payout!.coinInfo.nonce));
-      }
-      expect(nonces[0]).not.toEqual(nonces[1]);
+    it("sends the reward to the poster's wallet, whoever asks for the refund", async () => {
+      const f = await setup();
+      const { id } = await f.post();
+      f.sim.time = nowSec() + 3601n;
+      await f.asSolver(f.answer, OTHER_PK, rand32()).call('refund', id);
+      expect(f.sim.night()).toEqual({ taken: 0n, paid: [{ to: POSTER_PK, amount: REWARD }] });
     });
 
     it('cannot refund a solved bounty', async () => {
       const f = await setup();
       const { id } = await f.post(nowSec() + 3600n);
-      await f.solve(id, freshCoin(STAKE));
+      await f.solve(id);
       f.sim.time = nowSec() + 3601n;
-      await expectRejects(() => f.asPoster().call('refund', id, freshCoin(0n)), 'Bounty is closed');
+      await expectRejects(() => f.asPoster().call('refund', id), 'Bounty is closed');
+    });
+  });
+
+  // Every bounty's NIGHT sits in one contract balance, so nothing but the
+  // contract's own books keeps one bounty from being paid out of another's.
+  describe('one balance for every bounty', () => {
+    it('holds exactly what the open bounties are owed, in any order, and pays each once', async () => {
+      const f = await setup();
+      const now = nowSec();
+      const pk = pureCircuits.posterPublicKey(f.posterKey);
+      const deadline = now + 3600n;
+      const bounties: { id: Uint8Array; reward: bigint; usableAt: bigint; to: string }[] = [];
+      let held = 0n;
+      const books = () => {
+        const { taken, paid } = f.sim.night();
+        held += taken - paid.reduce((sum, p) => sum + p.amount, 0n);
+        const owed = [...f.sim.ledger().bounties].reduce((sum, [, b]) => sum + (b.status === Status.OPEN ? b.reward : 0n), 0n);
+        expect(held).toEqual(owed);
+      };
+      for (const reward of [100n, 1n, 2_500_000n, 100n, 7n, 10n ** 15n]) {
+        const salt = rand32();
+        f.sim.time = now;
+        // Each bounty has its own refund wallet.
+        const to = hex(rand32());
+        await f.asPoster().call('postBounty', salt, reward, walletOf(to), pk, f.target, deadline, TITLE, DETAILS, now);
+        books();
+        const id = f.idFor(salt);
+        bounties.push({ id, reward, usableAt: await f.commit(id, f.answer, f.solverSk, now), to });
+      }
+      const solve = (i: number) => {
+        f.sim.time = bounties[i]!.usableAt;
+        return f.asSolver().call('submit', bounties[i]!.id, SOLVER, bounties[i]!.usableAt);
+      };
+      const refund = (i: number) => {
+        f.sim.time = deadline;
+        return f.asSolver().call('refund', bounties[i]!.id);
+      };
+      for (const i of [3, 0, 5]) {
+        await expectRejects(() => refund(i).then(() => refund(i)).then(() => undefined), 'Bounty is closed');
+        expect(f.sim.night().paid).toEqual([{ to: bounties[i]!.to, amount: bounties[i]!.reward }]);
+        books();
+        await expectRejects(() => solve(i), 'Bounty is closed');
+      }
+      for (const i of [4, 1, 2]) {
+        await solve(i);
+        expect(f.sim.night().paid).toEqual([{ to: SOLVER_PK, amount: bounties[i]!.reward }]);
+        books();
+        await expectRejects(() => solve(i), 'Bounty is closed');
+        await expectRejects(() => refund(i), 'Bounty is closed');
+      }
+      expect(held).toEqual(0n);
+    });
+
+    it("two refunds sent at once can't both land", async () => {
+      const f = await setup();
+      const { id } = await f.post();
+      await f.post(); // its reward must stay
+      f.sim.time = nowSec() + 3601n;
+      const before = f.sim.snapshot();
+      await f.asSolver().call('refund', id);
+      const pending = f.sim.lastTranscript();
+      f.sim.restore(before);
+      await f.asPoster().call('refund', id);
+      expect(() => f.sim.replay(pending)).toThrow('the ledger changed since this call was proved');
     });
   });
 
   describe('privacy', () => {
-    it('keeps secrets, the answer and the solver coin out of public state', async () => {
+    it('keeps secrets and the answer out of public state', async () => {
       const f = await setup();
       const { id } = await f.post();
-      const stake = freshCoin(STAKE);
-      await f.solve(id, stake);
+      await f.solve(id);
       const secrets: Record<string, Uint8Array> = {
         posterSk: f.posterSk,
         solverSk: f.solverSk,
         posterKey: fieldBytes(f.posterKey),
-        stakeNonce: stake.nonce,
       };
       f.answer.forEach((m, i) => (secrets[`answer[${i}]`] = fieldBytes(m)));
       assertNotInPublicState(f.sim.ledger(), secrets);
