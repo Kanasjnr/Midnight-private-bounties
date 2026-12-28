@@ -93,6 +93,12 @@ jobs:
         working-directory: ${{ env.PACKAGE }}
         run: npm run compile
 
+      # The shielded versions of the contracts, kept as an example. Their tests
+      # run in memory, so they need no keys.
+      - name: Compile the private-payout contracts
+        working-directory: ${{ env.PACKAGE }}
+        run: npm run compile:private-payout
+
       - name: Typecheck
         working-directory: ${{ env.PACKAGE }}
         run: npm run typecheck
