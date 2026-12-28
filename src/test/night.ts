@@ -17,6 +17,15 @@ export async function nightBalance(wallet: MidnightWalletProvider): Promise<bigi
   return (state.unshielded.balances as Record<string, bigint>)[NIGHT] ?? 0n;
 }
 
+/**
+ * All the NIGHT the wallet owns, with what it has set aside for a transaction
+ * it hasn't seen succeed. A coin leaves this only once it's spent on chain.
+ */
+export async function nightOwned(wallet: MidnightWalletProvider): Promise<bigint> {
+  const { unshielded } = await firstValueFrom(wallet.wallet.state());
+  return unshielded.totalCoins.reduce((sum, { utxo }) => (utxo.type === NIGHT ? sum + utxo.value : sum), 0n);
+}
+
 /** The wallet's NIGHT once it reaches exactly `want`, or the last value seen when time runs out. */
 export async function settledNight(wallet: MidnightWalletProvider, want: bigint, timeoutMs = 180_000): Promise<bigint> {
   const end = Date.now() + timeoutMs;

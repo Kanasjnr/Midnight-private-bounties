@@ -18,7 +18,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { submitCallTx } from '@midnightntwrk/midnight-js-contracts';
 import { type ContractAddress, encodeCoinPublicKey } from '@midnightntwrk/midnight-js-protocol/v9/compact-runtime';
-import { STAR, addressOf, nightBalance, settledNight } from './night.js';
+import { STAR, addressOf, nightBalance, nightOwned, settledNight } from './night.js';
 import { assertNotInPublicState } from './sim.js';
 import type { EnvironmentConfiguration } from '@midnightntwrk/testkit-js';
 import pino from 'pino';
@@ -311,13 +311,20 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     const salt = newId();
     const id = pure.bountyIdFor(salt, alice.sk);
     const key = await posterKeyFor(posterSeed, address, id);
-    const before = await balance(alice);
+    await balance(alice);
+    const before = await nightOwned(alice.wallet);
+    const held = async () => (await alice.prov.publicDataProvider.queryUnshieldedBalances(address))?.reduce((sum, b) => sum + b.balance, 0n) ?? 0n;
+    const heldBefore = await held();
     const deadline = nowSec() + 60;
     await expect(
       call(heldUntil(alice, deadline + 20), 'D6 late post', 'postBounty', [salt, REWARD, addressOf(alice.wallet), pure.posterPublicKey(key), pure.answerHash(randomAnswer()), BigInt(deadline), TITLE, DETAILS, postedAt()]),
     ).rejects.toThrow(/rejected the transaction|recorded on chain with status 'Fail/);
     await syncWallet(logger, alice.wallet.wallet, 600_000);
-    expect(await settledNight(alice.wallet, before)).toEqual(before);
+    // The wallet can go on holding the coin back for a while, so this counts what
+    // it owns, not what it's ready to spend.
+    expect(await nightOwned(alice.wallet)).toEqual(before);
+    logger.info(`D6: ready to spend ${await nightBalance(alice.wallet)} of ${before}`);
+    expect(await held()).toEqual(heldBefore);
     expect((await query()).bounties.member(id)).toBe(false);
   }, LONG);
 });
