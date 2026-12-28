@@ -46,6 +46,11 @@ export function deadlineText(deadline: bigint, now: bigint): string {
 }
 
 /** A local date and time for `t`: "Nov 2, 14:30". */
+/** A time today, such as 14:59. */
+export function clockTime(t: bigint): string {
+  return new Date(Number(t) * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
 export function dateTime(t: bigint): string {
   return new Date(Number(t) * 1000).toLocaleString("en-US", {
     month: "short",

@@ -26,6 +26,8 @@ export interface TxEntry {
   /** What it's about: the bounty's title. */
   subject: string;
   phase: TxPhase;
+  /** While "waiting": when the next transaction can go out, in ms. */
+  until?: number;
   state: "running" | "done" | "failed";
   startedAt: number;
   endedAt?: number;
@@ -40,9 +42,11 @@ interface TxContextValue {
   /** Runs `fn` as a tracked transaction; resolves to its result, or rethrows its error. */
   track: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: () => void; /** Repeating it after it was sent could do it twice. */ once?: boolean }) => Promise<T>;
   /** Called by instrumented providers as the running call moves on. */
-  report: (phase: TxPhase) => void;
+  report: (phase: TxPhase, until?: number) => void;
   dismiss: (id: number) => void;
 }
+
+const askFirst = (e: BeforeUnloadEvent) => e.preventDefault();
 
 const TxContext = createContext<TxContextValue | null>(null);
 
@@ -50,6 +54,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
   const [entries, setEntries] = useState<TxEntry[]>([]);
   const current = useRef<number | null>(null);
   const nextId = useRef(1);
+  const running = useRef(0);
   /** The entries whose transaction has gone out to the network. */
   const sent = useRef(new Set<number>());
 
@@ -58,9 +63,9 @@ export function TxProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const report = useCallback(
-    (phase: TxPhase) => {
+    (phase: TxPhase, until?: number) => {
       if (phase === "sending" && current.current !== null) sent.current.add(current.current);
-      if (current.current !== null) patch(current.current, { phase });
+      if (current.current !== null) patch(current.current, { phase, until });
     },
     [patch],
   );
@@ -70,6 +75,9 @@ export function TxProvider({ children }: { children: ReactNode }) {
       const id = nextId.current++;
       current.current = id;
       providerFailure = null;
+      // A reload would stop it, so the browser asks first.
+      window.addEventListener("beforeunload", askFirst);
+      running.current++;
       // Newest first, and keep the tray short.
       setEntries((prev) => [
         { id, label, subject, phase: "preparing", state: "running", startedAt: Date.now() },
@@ -85,6 +93,7 @@ export function TxProvider({ children }: { children: ReactNode }) {
         throw err;
       } finally {
         if (current.current === id) current.current = null;
+        if (--running.current === 0) window.removeEventListener("beforeunload", askFirst);
       }
     },
     [patch],

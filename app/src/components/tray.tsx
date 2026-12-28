@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { useMidnightProviders } from "@/providers/midnight-providers";
+import { clockTime } from "~/lib/format";
 import { clockStore, useStore } from "~/lib/store";
 import { PHASES, useTx, type TxEntry, type TxPhase } from "~/tx";
 import { Button, cx, Dot } from "~/components/ui";
@@ -25,7 +26,7 @@ function phaseText(phase: TxPhase, wallet: boolean): string {
     case "resending":
       return "it didn't land, so it's being sent again; approve it in your wallet when it asks";
     case "waiting":
-      return "committed to your answer; submitting it in a few minutes";
+      return "committed to your answer; keep this tab open until you approve the second step";
   }
 }
 
@@ -43,6 +44,22 @@ function Elapsed({ from, to }: { from: number; to?: number }) {
 
 function Ticking({ from }: { from: number }) {
   return <>{clock(useStore(ticker) - from)}</>;
+}
+
+/** When the second step comes, and a countdown to it. */
+function Until({ at }: { at: number }) {
+  const left = at - useStore(ticker);
+  return (
+    <span className="text-[13px] text-fg-2">
+      Next approval at {clockTime(BigInt(Math.ceil(at / 1000)))}
+      {left > 0 && (
+        <>
+          {" "}
+          · <span className="font-mono">{clock(left)}</span>
+        </>
+      )}
+    </span>
+  );
 }
 
 export function Tray() {
@@ -127,6 +144,7 @@ function Row({ e, wallet, onDismiss }: { e: TxEntry; wallet: boolean; onDismiss:
             {e.phase === "waiting" ? "" : `Step ${step + 1} of ${PHASES.length} · `}
             {phaseText(e.phase, wallet)}
           </span>
+          {e.phase === "waiting" && e.until !== undefined && <Until at={e.until} />}
         </>
       )}
       {e.state === "failed" && (

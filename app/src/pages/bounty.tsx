@@ -20,6 +20,7 @@ import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import { href, type Route } from "~/router";
 import { useTx } from "~/tx";
 import { useSession } from "~/session";
+import { HalfDone, useHalfDone } from "~/components/half-done";
 import { Loading } from "~/pages/board";
 import { TemplateBounty } from "~/pages/template-bounty";
 import { canBrowse } from "~/midnight/read-only";
@@ -144,6 +145,7 @@ function SolverView({ b }: { b: BountyView }) {
   const payout = usePayout();
   const { proving } = useMidnightProviders();
   const tx = useTx();
+  const half = useHalfDone(b.idHex);
   const [answer, setAnswer] = useState("");
   const { contract, providers, busy } = deployment;
   if (!state || !address) return null;
@@ -165,7 +167,10 @@ function SolverView({ b }: { b: BountyView }) {
 
   const submit = async () => {
     if (!contract || !providers) return;
-    const ok = await run("Submitting answer", title, () => payout(b.idHex, (to) => submitAnswer(contract, providers, address, b.id, answer, to, () => tx.report("waiting"), () => tx.report("resending"))), {
+    const ok = await run("Submitting answer", title, () => payout(b.idHex, (to) => submitAnswer(contract, providers, address, b.id, answer, to, (at) => {
+      half.mark(at);
+      tx.report("waiting", Number(at + 20n) * 1000);
+    }, () => tx.report("resending"))), {
       href: () => href({ name: "bounty", address, id: b.idHex }),
     });
     if (ok) {
@@ -228,6 +233,7 @@ function SolverView({ b }: { b: BountyView }) {
       ) : (
         <WalletGate doing="solve it">
         <section aria-labelledby="answer-label" className="flex flex-col gap-3">
+          {half.at !== null && busy === null && <HalfDone at={half.at} now={now} answer="Type the same answer again" />}
           <div className={cx("flex flex-col rounded-lg border bg-surface", err === null ? "border-ok-line" : "border-line")}>
             <label id="answer-label" htmlFor="answer" className="px-4 pt-3 text-sm font-medium">
               Your answer

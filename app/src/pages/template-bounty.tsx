@@ -26,6 +26,7 @@ import { href } from "~/router";
 import { useTx } from "~/tx";
 import { Address, Paid, Refund, usePayout } from "~/components/money";
 import { useSession, type TemplateSession } from "~/session";
+import { HalfDone, useHalfDone } from "~/components/half-done";
 import { Countdown } from "~/components/countdown";
 import { Amount, Button, Chip, CopyButton, cx, Dot, Facts, Field, Input, Panel, StatusText, Visibility, Prose } from "~/components/ui";
 import { WalletGate } from "~/components/wallet-gate";
@@ -121,6 +122,7 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
   const payout = usePayout();
   const { proving } = useMidnightProviders();
   const tx = useTx();
+  const half = useHalfDone(v.idHex);
   const [p, setP] = useState("");
   const [q, setQ] = useState("");
   const [file, setFile] = useState<SignedRecord | null>(null);
@@ -173,7 +175,10 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
   const submit = async () => {
     if (!slot.contract || !slot.providers || !slot.address || !answer) return;
     const a = answer;
-    const ok = await run("Submitting answer", title, () => payout(v.idHex, (to) => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, to, () => tx.report("waiting"), () => tx.report("resending"))), {
+    const ok = await run("Submitting answer", title, () => payout(v.idHex, (to) => submitTemplate(slot.contract!, slot.providers!, slot.address!, v, a, file?.signature, to, (at) => {
+      half.mark(at);
+      tx.report("waiting", Number(at + 20n) * 1000);
+    }, () => tx.report("resending"))), {
       href: () => href({ name: "bounty", address: slot.address!, id: v.idHex }),
     });
     if (ok) solvedHere.add(v.idHex);
@@ -182,6 +187,7 @@ function SolverSide({ slot, v }: { slot: TemplateSession; v: TemplateView }) {
   return (
     <WalletGate doing="solve it">
     <section className="flex flex-col gap-3">
+      {half.at !== null && deployment.busy === null && <HalfDone at={half.at} now={now} answer="Enter the same factors again" />}
       <h2 className="m-0 text-lg font-semibold">{v.template === "factor" ? "Your two factors" : "Your signed record"}</h2>
       {v.template === "factor" ? (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-4">
