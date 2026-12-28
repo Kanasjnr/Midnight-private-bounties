@@ -45,7 +45,7 @@ import { WalletGate } from "~/components/wallet-gate";
 import { canBrowse } from "~/midnight/read-only";
 import { ChatBox, contactId, contactPin, pinFor, useChannel, useInbox, whoIs, type Inbound } from "~/components/chat";
 import { applicationEvent, contactKey, inboxTag } from "~/midnight/chat";
-import { send } from "~/lib/relays";
+import { reachStore, send, type Reach } from "~/lib/relays";
 import { useLocalSet, useLocalValue } from "~/hooks/use-local-value";
 import { constantStore, promiseStore, useStore } from "~/lib/store";
 
@@ -577,6 +577,13 @@ function usePosterKey(v: WorkView): bigint | null {
   );
 }
 
+/** Whether the relays that carry this bounty's applications can be reached. */
+function useReachFor(v: WorkView): Reach {
+  const { work } = useSession();
+  const tag = useStore(useMemo(() => (work.address ? promiseStore(() => inboxTag(work.address!, v.id)) : constantStore<string | null>(null)), [work.address, v.idHex]));
+  return useStore(useMemo(() => (tag ? reachStore(tag) : constantStore<Reach>("waiting")), [tag]));
+}
+
 function useInboxFor(v: WorkView): Inbound[] | null {
   const { work } = useSession();
   const tag = useStore(useMemo(() => (work.address ? promiseStore(() => inboxTag(work.address!, v.id)) : constantStore<string | null>(null)), [work.address, v.idHex]));
@@ -587,6 +594,7 @@ function useInboxFor(v: WorkView): Inbound[] | null {
 function Applications({ v }: { v: WorkView }) {
   const { work } = useSession();
   const inbox = useInboxFor(v);
+  const reach = useReachFor(v);
   const [code, setCode] = useState("");
   const [pasted, setPasted] = useState<OpenedApplication | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -613,8 +621,13 @@ function Applications({ v }: { v: WorkView }) {
       <p className="m-0 text-muted">
         Applications arrive here as people send them, readable only with this browser's key. Assigning gives them {span(v.terms.deliveryWindow)} to deliver.
       </p>
-      {inbox === null ? (
+      {inbox === null || (all.length + extra.length === 0 && reach === "waiting") ? (
         <span className="text-sm text-faint">Checking for applications…</span>
+      ) : all.length + extra.length === 0 && reach === "none" ? (
+        <Panel className="flex flex-col gap-1 px-5 py-4 text-sm">
+          <span className="font-medium text-warn">Can't reach the relays that carry applications</span>
+          <span className="text-muted">There may be some waiting. This page keeps trying by itself.</span>
+        </Panel>
       ) : all.length + extra.length === 0 ? (
         <Panel className="flex flex-col gap-1 px-5 py-4 text-sm">
           <span className="font-medium">No applications yet</span>
