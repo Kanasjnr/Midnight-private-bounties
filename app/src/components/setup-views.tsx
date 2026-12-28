@@ -9,7 +9,7 @@ import { networkName } from "~/lib/format";
 import { passphraseProblem, passphraseRules, suggestPassphrase } from "~/lib/passphrase";
 import { href } from "~/router";
 import { Logo } from "~/components/top-bar";
-import { Button, cx, Input, LinkButton, Panel } from "~/components/ui";
+import { Button, Input, LinkButton, Panel, SecretInput, cx } from "~/components/ui";
 
 export const PROOF_COMMAND = "docker run -p 127.0.0.1:6300:6300 midnightntwrk/proof-server:9.0.2 midnight-proof-server -v";
 const GET_WALLET = "https://1am.xyz";
@@ -341,7 +341,7 @@ export function NewPassphraseView({ onUse }: { onUse: (passphrase: string) => vo
           <label htmlFor="new-pass" className="text-sm font-semibold">
             Your passphrase
           </label>
-          <Input id="new-pass" type="password" autoComplete="new-password" value={own} onChange={(e) => setOwn(e.target.value)} />
+          <SecretInput what="the passphrase" id="new-pass" autoComplete="new-password" value={own} onChange={(e) => setOwn(e.target.value)} />
           <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
             {rules.map((r) => (
               <li key={r.text} className={cx("flex items-center gap-2", r.ok ? "text-ok" : "text-muted")}>
@@ -374,22 +374,36 @@ export function NewPassphraseView({ onUse }: { onUse: (passphrase: string) => vo
   );
 }
 
-export function UnlockView({ onUnlock, error, onForgot }: { onUnlock: (passphrase: string) => void; error: string | null; onForgot: () => void }) {
-  const [value, setValue] = useState("");
+/** `value` is kept by the page, so a wrong passphrase is still there to look at and correct. */
+export function UnlockView({ value, onValue, onUnlock, error, onForgot }: { value: string; onValue: (v: string) => void; onUnlock: (passphrase: string) => void; error: string | null; onForgot: () => void }) {
+  // The error is about what was tried, so it goes away once that changes.
+  const [tried, setTried] = useState(value);
+  const wrong = error !== null && value === tried;
   return (
     <form
       className="flex flex-col gap-7"
       onSubmit={(e) => {
         e.preventDefault();
-        if (value) onUnlock(value);
+        if (!value) return;
+        setTried(value);
+        onUnlock(value);
       }}
     >
       <div className="flex flex-col gap-2">
         <label htmlFor="pass" className="text-sm font-semibold">
           Passphrase
         </label>
-        <Input id="pass" type="password" autoComplete="current-password" value={value} onChange={(e) => setValue(e.target.value)} />
-        {error && <Failure>{error}</Failure>}
+        <SecretInput
+          what="the passphrase"
+          id="pass"
+          autoFocus
+          autoComplete="current-password"
+          aria-invalid={wrong}
+          className={wrong ? "border-bad" : undefined}
+          value={value}
+          onChange={(e) => onValue(e.target.value)}
+        />
+        {wrong && <Failure>{error}</Failure>}
       </div>
       <div className="flex flex-wrap items-center gap-5">
         <Button type="submit" size="lg" disabled={!value}>

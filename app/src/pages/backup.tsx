@@ -18,7 +18,7 @@ import {
 import { href } from "~/router";
 import { useTx } from "~/tx";
 import { useSession } from "~/session";
-import { Button, cx, Input, LinkButton, Panel } from "~/components/ui";
+import { Button, cx, LinkButton, Panel, SecretInput } from "~/components/ui";
 
 export function BackupPage() {
   const { status } = useWallet();
@@ -210,7 +210,7 @@ function RestoreBackup() {
         </label>
         <label className="flex flex-col gap-2 text-sm">
           <span className="font-medium">The passphrase you had when you made it</span>
-          <Input type="password" autoComplete="off" value={pass} onChange={(e) => setPass(e.target.value)} className="max-w-[420px]" />
+          <SecretInput what="the passphrase" autoComplete="off" value={pass} onChange={(e) => setPass(e.target.value)} className="max-w-[420px]" />
         </label>
         {conflicts ? (
           <Panel tone="warn" className="flex flex-col gap-3 px-5 py-4 text-sm">

@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BoardView, CreatingView, ForgotView, NewPassphraseView, WalletView } from "~/components/setup-views";
+import { BoardView, CreatingView, ForgotView, NewPassphraseView, UnlockView, WalletView } from "~/components/setup-views";
 import { createBoard, parseProgress, type CreateProgress, type CreateSteps } from "~/lib/create-board";
 import { passphraseProblem, passphraseRules, suggestPassphrase } from "~/lib/passphrase";
 import { setupStage, type SetupFacts } from "~/lib/setup-stage";
@@ -135,6 +136,34 @@ describe("setup screens", () => {
     await userEvent.type(screen.getByLabelText("Your passphrase"), "Tq7#mPz!vL2@wNx4");
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(use).toHaveBeenCalledWith("Tq7#mPz!vL2@wNx4");
+  });
+  it("shows and hides what you typed, when choosing a passphrase", async () => {
+    render(<NewPassphraseView onUse={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Write my own" }));
+    const field = screen.getByLabelText("Your passphrase");
+    expect(field).toHaveAttribute("type", "password");
+    await userEvent.click(screen.getByRole("button", { name: "Show the passphrase" }));
+    expect(field).toHaveAttribute("type", "text");
+    await userEvent.click(screen.getByRole("button", { name: "Hide the passphrase" }));
+    expect(field).toHaveAttribute("type", "password");
+  });
+  it("keeps a wrong passphrase in the field to correct, and drops the error once it changes", async () => {
+    const unlock = vi.fn();
+    const Page = ({ error }: { error: string | null }) => {
+      const [v, setV] = useState("Tq7#mPz!vL2@wNx5");
+      return <UnlockView value={v} onValue={setV} onUnlock={unlock} error={error} onForgot={vi.fn()} />;
+    };
+    render(<Page error="That passphrase doesn't open it" />);
+    const field = screen.getByLabelText("Passphrase");
+    expect(field).toHaveValue("Tq7#mPz!vL2@wNx5");
+    expect(field).toBeInvalid();
+    await userEvent.type(field, "{Backspace}4");
+    expect(screen.queryByText(/doesn't open it/)).toBeNull();
+    // Showing it must not submit the form.
+    await userEvent.click(screen.getByRole("button", { name: "Show the passphrase" }));
+    expect(unlock).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(unlock).toHaveBeenCalledWith("Tq7#mPz!vL2@wNx4");
   });
   it("clears keys only after the words are typed", async () => {
     const clear = vi.fn();

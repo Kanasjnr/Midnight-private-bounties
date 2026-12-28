@@ -2,7 +2,6 @@
 // review of exactly what goes on chain, then one signed transaction that
 // escrows the reward.
 import { useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
 import { useWallet } from "@/hooks/use-wallet";
 import { pureCircuits } from "@/midnight/contract";
 import { useMidnightProviders } from "@/providers/midnight-providers";
@@ -26,7 +25,7 @@ import { useSession } from "~/session";
 import { Loading } from "~/pages/board";
 import { TemplatePostForm } from "~/pages/post-template";
 import { NOT_ENOUGH, PublicPost, RewardField, useReward } from "~/components/money";
-import { Amount, Button, cx, Dot, Field, Input, LinkButton, Panel, Textarea, Visibility } from "~/components/ui";
+import { Amount, Button, cx, Dot, Field, Input, LinkButton, Panel, SecretInput, Textarea, Visibility } from "~/components/ui";
 
 const PRESETS = [
   { label: "1 hour", seconds: 3_600n },
@@ -120,7 +119,6 @@ function PostForm() {
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
   const [answer, setAnswer] = useState("");
-  const [show, setShow] = useState(false);
   const [reward, setReward] = useState("100");
   const [preset, setPreset] = useState<string>("24 hours");
   const [customHours, setCustomHours] = useState("48");
@@ -217,12 +215,7 @@ function PostForm() {
                 </span>
               }
             >
-              <div className="relative">
-                <Input id="answer" type={show ? "text" : "password"} autoComplete="off" spellCheck={false} value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Never leaves this browser" className="pr-11" />
-                <button type="button" aria-label={show ? "Hide the answer" : "Show the answer"} onClick={() => setShow(!show)} className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1.5 text-muted hover:text-fg">
-                  {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                </button>
-              </div>
+              <SecretInput what="the answer" id="answer" autoComplete="off" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Never leaves this browser" />
             </Field>
             <RewardField value={reward} onChange={setReward} min={state.minReward} />
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">

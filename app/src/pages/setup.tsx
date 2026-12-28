@@ -41,6 +41,8 @@ export function SetupPage() {
   const server = useProofServer(proving.mode === "local" ? proving.proofServerUrl : null, 3_000);
   const [skipped, setSkipped] = useState({ helper: false, dust: false });
   const [forgot, setForgot] = useState(false);
+  // Kept here, so a wrong passphrase is still in the field when the unlock screen comes back.
+  const [typed, setTyped] = useState("");
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
   // Counts clears: a new number looks for keys again.
@@ -94,6 +96,7 @@ export function SetupPage() {
         removeLocalValue(`private-bounties-app:backed-up-at:${id}`);
       }
       setForgot(false);
+      setTyped("");
       setCleared((n) => n + 1);
     } catch (err: unknown) {
       setClearError(errorMessage(err, "Couldn't clear the keys"));
@@ -154,7 +157,7 @@ export function SetupPage() {
         </SetupFrame>
       ) : (
         <SetupFrame {...frame} about={{ ...ABOUT.unlock, text: `${walletName} on ${networkName(network)}. ${ABOUT.unlock.text}` }} title="Enter your passphrase" lead="It opens your bounties, answers and refunds.">
-          <UnlockView onUnlock={unlock} error={unlockError} onForgot={() => setForgot(true)} />
+          <UnlockView value={typed} onValue={setTyped} onUnlock={unlock} error={unlockError} onForgot={() => setForgot(true)} />
         </SetupFrame>
       );
     case "helper":
