@@ -1,7 +1,7 @@
 import { useWallet } from "@/hooks/use-wallet";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import type { BoardItem, Need } from "~/lib/items";
-import { amount } from "~/lib/format";
+import { night } from "~/lib/format";
 import { href } from "~/router";
 import { useSession } from "~/session";
 import { BountyTable } from "~/components/bounty-table";
@@ -40,8 +40,7 @@ export function MinePage() {
         <div className="flex max-w-[640px] flex-col gap-2">
           <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">My bounties</h1>
           <p className="m-0 text-muted">
-            The chain doesn't record who posted, solved or did a bounty. This browser recognizes yours from the keys in its store, and
-            remembers the answers it solved.
+            This browser recognizes the bounties you posted or work on from the keys in its store, and remembers the answers it solved.
           </p>
         </div>
         <LinkButton href={href({ name: "post" })}>Post a bounty</LinkButton>
@@ -70,7 +69,7 @@ export function MinePage() {
             Paid to you here
           </h2>
           <span className="text-sm text-muted">
-            Earned <Amount value={amount(earned)} />
+            Earned <Amount value={night(earned)} />
           </span>
         </div>
         <BountyTable rows={done} now={now} empty="Nothing paid to this browser yet." />

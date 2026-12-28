@@ -1,25 +1,20 @@
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { combineLatest, defer, map } from "rxjs";
-import { toHex } from "@midnightntwrk/midnight-js-utils";
+import { MidnightBech32m, UnshieldedAddress } from "@midnightntwrk/wallet-sdk-address-format";
+import { userAddressFromBech32, type UserAddressValue } from "@/lib/addresses";
+import { NIGHT_COLOR } from "@/lib/tokens";
 import { useDeployment, type Deployment } from "@/hooks/use-deployment";
 import { useWallet } from "@/hooks/use-wallet";
 import type { WalletBalances } from "@/hooks/use-wallet-balances";
 import type { Ledger, PrivateBountiesPrivateState } from "@/midnight/contract";
-import { useMidnightProviders } from "@/providers/midnight-providers";
 import {
   bountyViews,
   deployPrivateBounties,
   joinPrivateBounties,
   ledger$,
-  mintTestTokens,
   readPrivateState,
-  deployTestToken,
-  TOKEN_ZK_ASSETS_PATH,
-  tokenColor,
   type BountyView,
   type PrivateBountiesContract,
-  type TokenCircuits,
-  type TokenProviders,
 } from "@/midnight/private-bounties-api";
 import { useLocalSet, useLocalValue } from "~/hooks/use-local-value";
 import { useNow } from "~/hooks/use-now";
@@ -59,17 +54,11 @@ import { storage } from "@/lib/storage";
 import type { BoardAddresses } from "~/midnight/backup";
 import { instrument, useTx, withReason } from "~/tx";
 
-/** What a new board's owner starts with, enough to post a few bounties. */
-export const FIRST_TOKENS = 1_000n;
-
-const TOKEN_KEY_PREFIX = "private-bounties-app:token-address:";
-
-interface DeployInput {
-  tokenAddress: string;
-}
+/** Where this browser remembers which wallet each reward it earned went to. */
+const PAID_TO_PREFIX = "private-bounties-app:paid-to:";
 
 export interface Session {
-  deployment: Deployment<PrivateBountiesContract, DeployInput>;
+  deployment: Deployment<PrivateBountiesContract, void>;
   /** The network shown: the wallet's, or the one picked in setup before connecting. */
   network: string;
   /** The verified-answer contract of the board shown, joined or only browsed. */
@@ -86,16 +75,18 @@ export interface Session {
   /** This wallet account's private state for the board. */
   ps: PrivateBountiesPrivateState | null;
   views: BountyView[];
-  /** The reward token's color as hex, which is how wallets key balances. */
-  colorHex: string | null;
-  token: TokenAddress;
-  /** True when this browser knows the board's token address, so it can mint. */
-  canMint: boolean;
-  tokenProviders: TokenProviders | null;
   balances: WalletBalances | null;
   dust: { balance: bigint; cap: bigint } | null;
-  /** The reward token this wallet holds, or null before the first poll. */
-  rewardBalance: bigint | null;
+  /** The NIGHT this wallet holds, in STAR, or null before the first poll. */
+  nightBalance: bigint | null;
+  /** The connected wallet's NIGHT address, as text. Rewards and refunds go to it, in public. */
+  nightAddress: string | null;
+  /** The same address as the contract takes it, asked of the wallet again so it's the account in use. */
+  payTo: () => Promise<UserAddressValue>;
+  /** A contract's 32-byte wallet address, as text. */
+  addressText: (bytes: Uint8Array) => string;
+  /** The wallet a reward earned in this browser was sent to. */
+  paidTo: (idHex: string) => string | null;
   /** Seconds, refreshed every 10 s. Live countdowns read their own faster clock (<Countdown>). */
   now: bigint;
   /** Per-browser marks for this board. */
@@ -104,8 +95,6 @@ export interface Session {
   solvedHere: ReturnType<typeof useLocalSet>;
   /** One transaction at a time, shown in the tray. Resolves to null when it failed. */
   run: <T>(label: string, subject: string, fn: () => Promise<T>, opts?: { href?: (r: T) => string; retry?: false }) => Promise<T | null>;
-  deployToken: () => Promise<void>;
-  mint: (amount: bigint) => Promise<void>;
   /** The board's reviewed-work contract, if it has one. */
   work: WorkSession;
   /** The board's factor and signed-record contracts, if it has them. */
@@ -144,7 +133,6 @@ export interface BackupStatus {
 
 export interface WorkSession extends Omit<Slot<WorkContract, WorkLedger, WorkView>, "providers"> {
   providers: WorkProviders | null;
-  /** Deploy one that pays in this board's token. */
   deploy: () => Promise<void>;
 }
 
@@ -174,19 +162,13 @@ const templateSlot = (t: Template): SlotConfig<TemplateContract, TemplateLedger,
 const FACTOR_SLOT = templateSlot("factor");
 const SIGNED_SLOT = templateSlot("signed");
 
-export interface TokenAddress {
-  address: string | null;
-  remember: (a: string) => void;
-  forget: () => void;
-}
-
 interface Board {
   state: Ledger;
   ps: PrivateBountiesPrivateState | null;
 }
 
 const NOTHING = constantStore<Streamed<Board>>({ value: null, error: null });
-const NO_PROVIDERS = constantStore<TokenProviders | null>(null);
+const NO_ADDRESS = constantStore<string | null>(null);
 const NO_POLL: Poll<never> = { store: constantStore(null), refresh: () => {} };
 
 /** Bigint-safe JSON, to compare poll replies. */
@@ -197,13 +179,10 @@ const SessionContext = createContext<Session | null>(null);
 export function SessionProvider({ children }: { children: ReactNode }) {
   const tx = useTx();
   const opening = useRef<BoardCode | null>(null);
-  const raw = useDeployment<PrivateBountiesContract, DeployInput>({
+  const raw = useDeployment<PrivateBountiesContract, void>({
     // Contract handles keep the providers they were made with, so instrument
     // them here: every later call on the handle reports its steps.
-    deploy: (providers, { tokenAddress }) =>
-      tx.track("Starting a board", "Bounty contract", () =>
-        deployPrivateBounties(instrument(providers, tx.report), tokenColor(tokenAddress).bytes),
-      ),
+    deploy: (providers) => tx.track("Starting a board", "Bounty contract", () => deployPrivateBounties(instrument(providers, tx.report))),
     // Remembered only once it has passed the join checks, and its other
     // contracts switch with it: a refused board must not replace the current one.
     join: async (providers, address) => {
@@ -220,7 +199,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // useDeployment keeps its address in storage under this key, but reads it only
   // once it has providers. Reading it here too lets a board be browsed with no wallet.
   const [savedBoard, setSavedBoard] = useLocalValue(`private-bounties-ui:contract-address:${network}`);
-  const deployment: Deployment<PrivateBountiesContract, DeployInput> = {
+  const deployment: Deployment<PrivateBountiesContract, void> = {
     ...raw,
     forget: () => {
       raw.forget();
@@ -231,7 +210,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const boardAddress = raw.address ?? savedBoard;
   const address = boardAddress;
   const browse = providers ? null : readOnlyIndexer(network);
-  const token = useTokenAddress(networkId);
   const now = useNow();
 
   // The ledger as the indexer pushes it, with this account's private state.
@@ -254,14 +232,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const state = board.value?.state ?? null;
   const ps = board.value?.ps ?? null;
 
-  const { providersFor } = useMidnightProviders();
-  const tokenStore = useMemo(
-    () =>
-      providersFor ? promiseStore(() => providersFor<TokenCircuits>(TOKEN_ZK_ASSETS_PATH).then((p) => instrument(p, tx.report))) : NO_PROVIDERS,
-    [providersFor, tx.report],
-  );
-  const tokenProviders = useStore(tokenStore);
-
   const { connectedApi, status } = useWallet();
   const polls = useMemo(() => {
     if (status !== "connected" || !connectedApi) return { balances: NO_POLL as Poll<WalletBalances>, dust: NO_POLL as Poll<{ balance: bigint; cap: bigint }> };
@@ -278,9 +248,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const dust = useStore(polls.dust.store);
 
   const views = useMemo(() => (state && address ? bountyViews(state, address, ps) : []), [state, address, ps]);
-  const colorHex = state ? toHex(state.rewardColor) : null;
-  const canMint = token.address !== null && colorHex !== null && tokenColor(token.address).hex === colorHex;
-  const rewardBalance = balances && colorHex ? (balances.shielded[colorHex] ?? 0n) : null;
+  const nightBalance = balances ? (balances.unshielded[NIGHT_COLOR] ?? 0n) : null;
+  const addressStore = useMemo(
+    () => (status === "connected" && connectedApi ? promiseStore(() => connectedApi.getUnshieldedAddress().then((a) => a.unshieldedAddress)) : NO_ADDRESS),
+    [connectedApi, status],
+  );
+  const nightAddress = useStore(addressStore);
+  const payTo = async (): Promise<UserAddressValue> => {
+    if (!connectedApi || !networkId) throw new Error("Connect your wallet first.");
+    const { unshieldedAddress } = await connectedApi.getUnshieldedAddress();
+    // The page has shown where the money goes. If the account changed since, stop.
+    if (nightAddress !== null && unshieldedAddress !== nightAddress) throw new Error("Your wallet switched accounts. Reload the page to use the new one.");
+    return userAddressFromBech32(unshieldedAddress, networkId);
+  };
+  const addressText = (bytes: Uint8Array) => MidnightBech32m.encode(network, new UnshieldedAddress(Buffer.from(bytes))).asString();
 
   const scope = `${network}:${address ?? "none"}`;
   const hidden = useLocalSet(`private-bounties-app:hidden:${scope}`);
@@ -299,18 +280,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return ok && "value" in box ? (box.value as Awaited<ReturnType<typeof fn>>) : null;
   };
 
-  const deployToken = async () => {
-    if (!tokenProviders) return;
-    const a = await run("Deploying the test token", "Reward token", () => deployTestToken(tokenProviders));
-    if (a) token.remember(a);
-  };
-
-  const mint = async (n: bigint) => {
-    if (!tokenProviders || !token.address || !canMint) return;
-    const a = token.address;
-    await run("Minting test tokens", `${n} TEST`, () => mintTestTokens(tokenProviders, a, n));
-  };
-
   // The board's other contracts, each in its own slot (~/hooks/use-contract-slot).
   const workSlot = useContractSlot(WORK_SLOT, network, tx.report, browse);
   const factorSlot = useContractSlot(FACTOR_SLOT, network, tx.report, browse);
@@ -320,8 +289,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     providers: workSlot.providers as WorkProviders | null,
     deploy: async () => {
       const p = workSlot.providers as WorkProviders | null;
-      if (!p || !state) return;
-      const out = await run("Starting reviewed work", "Reviewed-work contract", () => deployWork(p, state.rewardColor));
+      if (!p) return;
+      const out = await run("Starting reviewed work", "Reviewed-work contract", () => deployWork(p));
       if (out) workSlot.setAddress(out.address);
     },
   };
@@ -330,8 +299,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     providers: slot.providers as TemplateProviders | null,
     deploy: async () => {
       const p = slot.providers as TemplateProviders | null;
-      if (!p || !state) return;
-      const out = await run(`Adding ${TEMPLATES[t].name.toLowerCase()} bounties`, `${TEMPLATES[t].name} contract`, () => deployTemplate(t, p, state.rewardColor));
+      if (!p) return;
+      const out = await run(`Adding ${TEMPLATES[t].name.toLowerCase()} bounties`, `${TEMPLATES[t].name} contract`, () => deployTemplate(t, p));
       if (out) slot.setAddress(out.address);
     },
   });
@@ -401,9 +370,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const creation: Creation = {
     progress,
     ...creating,
-    ready: providers !== null && tokenProviders !== null && workProviders !== null,
+    ready: providers !== null && workProviders !== null,
     start: async () => {
-      if (creatingNow.current || !providers || !tokenProviders || !workProviders) return;
+      if (creatingNow.current || !providers || !workProviders) return;
       creatingNow.current = true;
       // The tray's own retry would repeat a transaction without saving its
       // result here, so these go without one: `start` is the retry.
@@ -418,20 +387,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const made = await createBoard(
           progress,
           {
-            token: () => step("Creating the test token", "Reward token", () => deployTestToken(tokenProviders)),
-            verified: (t) =>
-              step("Adding verified answers", "Bounty contract", () =>
-                deployPrivateBounties(instrument(providers, tx.report), tokenColor(t).bytes).then((d) => d.address),
-              ),
-            work: (t) => step("Adding reviewed work", "Reviewed-work contract", () => deployWork(workProviders, tokenColor(t).bytes).then((d) => d.address)),
-            minted: (t) => step("Getting test tokens", `${FIRST_TOKENS} TEST`, () => mintTestTokens(tokenProviders, t, FIRST_TOKENS)).then(() => undefined),
+            verified: () => step("Adding verified answers", "Bounty contract", () => deployPrivateBounties(instrument(providers, tx.report)).then((d) => d.address)),
+            work: () => step("Adding reviewed work", "Reviewed-work contract", () => deployWork(workProviders).then((d) => d.address)),
           },
           (p) => {
             saveCreation(JSON.stringify(p));
             setCreating({ running: nextStage(p) ?? "open", error: null });
           },
         );
-        token.remember(made.token);
         await join({ verified: made.verified, work: made.work, factor: null, signed: null });
         // `join` reports through the deployment, and remembers the board only once it has passed the checks.
         if (storage.get(`private-bounties-ui:contract-address:${network}`) !== made.verified) throw new Error("The board is made, but it couldn't be opened yet.");
@@ -461,20 +424,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     stateError: board.error,
     ps,
     views,
-    colorHex,
-    token,
-    canMint,
-    tokenProviders,
     balances,
     dust,
-    rewardBalance,
+    nightBalance,
+    nightAddress,
+    payTo,
+    addressText,
+    paidTo: (idHex) => storage.get(PAID_TO_PREFIX + idHex),
     now,
     hidden,
     read,
     solvedHere,
     run,
-    deployToken,
-    mint,
     work,
     templates,
     items,
@@ -490,8 +451,7 @@ export function useSession(): Session {
   return ctx;
 }
 
-/** The test token's address on this network, kept in localStorage. */
-function useTokenAddress(networkId: string | null): TokenAddress {
-  const [address, write] = useLocalValue(`${TOKEN_KEY_PREFIX}${networkId ?? "unknown"}`);
-  return { address, remember: write, forget: () => write(null) };
+/** Remembers which wallet a reward earned here went to: the board doesn't keep it. */
+export function rememberPayment(idHex: string, address: string | null): void {
+  if (address) storage.set(PAID_TO_PREFIX + idHex, address);
 }

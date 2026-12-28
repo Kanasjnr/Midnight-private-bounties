@@ -1,16 +1,14 @@
-// Board settings: everything setup leaves out. Inviting people, test tokens,
+// Board settings: everything setup leaves out. Inviting people,
 // the board's other contracts, where proofs are made, and changing boards.
 import { useState, type ReactNode } from "react";
-import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { DEFAULT_PROOF_SERVER_URL } from "@/midnight/providers";
-import { parseAmount } from "@/midnight/private-bounties-api";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { CopyCommand, InviteForm, PROOF_COMMAND } from "~/components/setup-views";
 import { Button, CopyButton, Dot, Input, LinkButton, Panel } from "~/components/ui";
 import { WalletGate } from "~/components/wallet-gate";
 import { useProofServer } from "~/hooks/use-proof-server";
 import { boardCode, inviteLink, parseInvite } from "~/lib/board-code";
-import { amount, networkName, short } from "~/lib/format";
+import { networkName, short } from "~/lib/format";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
 
@@ -24,7 +22,6 @@ export function SettingsPage() {
       </header>
       <WalletGate doing="change your board's settings">
         <Invite />
-        <Tokens />
         <Types />
         <Keys />
         <ChangeBoard />
@@ -62,33 +59,12 @@ function Invite() {
   );
 }
 
-function Tokens() {
-  const { canMint, mint, rewardBalance, deployment, tokenProviders } = useSession();
-  const [text, setText] = useState("1000");
-  const n = parseAmount(text);
-  return (
-    <Section title="Test tokens" about="Rewards are paid in TEST, which has no value. Solvers don't need any.">
-      {canMint ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <Input aria-label="Amount of TEST" inputMode="numeric" className="h-10 w-32 bg-page font-mono" value={text} onChange={(e) => setText(e.target.value)} />
-          <Button size="lg" variant="ghost" disabled={deployment.busy !== null || !tokenProviders || n === null} busy={deployment.busy === "Minting test tokens"} onClick={() => n !== null && void mint(n)}>
-            Get test tokens
-          </Button>
-          {rewardBalance !== null && <span className="text-sm text-muted">You have {amount(rewardBalance)} TEST</span>}
-        </div>
-      ) : (
-        <span className="text-sm text-muted">To post here, ask the board's owner for some TEST.</span>
-      )}
-    </Section>
-  );
-}
-
 function Types() {
   const { work, templates } = useSession();
   return (
-    <Section title="Bounty types" about="Every board has verified answers. Each other type is its own contract, paying in the same token.">
+    <Section title="Bounty types" about="Every board has verified answers. Each other type is its own contract. All of them pay in NIGHT.">
       <div className="flex flex-col gap-5 text-sm">
-        <ExtraStep slot={work} name="reviewed work" about="A person checks the work and approves it." busyLabel="Starting reviewed work" />
+        <ExtraStep slot={work} name="reviewed work" about="A person checks the work and accepts it." busyLabel="Starting reviewed work" />
         <ExtraStep slot={templates.factor} name="factor bounties" about="Solvers prove they know two factors of a number." busyLabel="Adding factor bounties" />
         <ExtraStep slot={templates.signed} name="signed-record bounties" about="Solvers prove they hold a record an issuer signed." busyLabel="Adding signed record bounties" />
       </div>
@@ -188,26 +164,23 @@ interface ExtraSlot {
   joining: boolean;
   joinError: string | null;
   retry: () => void;
-  state: { rewardColor: Uint8Array } | null;
   deploy: () => Promise<void>;
 }
 
 /** One of the board's other contracts: joined, joining, or not added yet. */
 function ExtraStep({ slot, name, about, busyLabel }: { slot: ExtraSlot; name: string; about: string; busyLabel: string }) {
-  const { deployment, colorHex } = useSession();
+  const { deployment } = useSession();
   const [pasted, setPasted] = useState("");
   const busy = deployment.busy !== null;
   const valid = /^[0-9a-f]{64}$/.test(pasted.trim().toLowerCase());
   const Name = name[0]!.toUpperCase() + name.slice(1);
   if (slot.address && slot.contract) {
-    const otherToken = slot.state !== null && colorHex !== null && toHex(slot.state.rewardColor) !== colorHex;
     return (
       <div className="flex flex-col gap-1">
         <span className="font-semibold">{Name}</span>
         <span className="text-muted">
           On this board, at <span className="font-mono text-[13px]">{short(slot.address, 10, 8)}</span>
         </span>
-        {otherToken && <span className="text-warn">It pays in a different token from this board, so rewards and balances won't line up. Use the one that came with this board's code.</span>}
       </div>
     );
   }

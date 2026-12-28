@@ -1,13 +1,13 @@
 // One piece of reviewed work. What it shows depends on who's looking: anyone
-// can apply or claim; the assigned contributor delivers and collects; the
-// poster reads applications, assigns, reviews and takes back an unearned
-// reward; the arbiter can overturn a rejection. Every button is gated by
-// workActionError, which mirrors the circuit's asserts.
+// can apply or take it on; the assigned contributor delivers, and claims the
+// reward once it's accepted; the poster reads applications, assigns, reviews
+// and refunds an unearned reward; the arbiter can overturn a rejection. Every
+// button is gated by workActionError, which mirrors the circuit's asserts.
 import { useMemo, useState, type ReactNode } from "react";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
 import { generateSecretKey } from "nostr-tools/pure";
 import { useWallet } from "@/hooks/use-wallet";
-import { amount, dateTime, short, span } from "~/lib/format";
+import { dateTime, night, short, span } from "~/lib/format";
 import { workStatus } from "~/lib/items";
 import { cleanDetails, cleanTitle, hadHiddenCharacters } from "~/lib/sanitize";
 import {
@@ -35,7 +35,7 @@ import {
   type WorkView,
 } from "~/midnight/work-api";
 import { href, type Route } from "~/router";
-import { OtherToken } from "~/components/other-token";
+import { Address, Paid, Refund, usePayout } from "~/components/money";
 import { useSession } from "~/session";
 import { Countdown } from "~/components/countdown";
 import { Loading } from "~/pages/board";
@@ -77,20 +77,20 @@ function Note({ text, action, to }: { text: string; action: string; to: string }
 }
 
 const ACTION_LABELS: Record<WorkAction, string> = {
-  claim: "Claiming work",
+  claim: "Taking the work",
   assign: "Assigning work",
   release: "Giving notice",
   submit: "Submitting work",
-  approve: "Approving work",
+  approve: "Accepting the work",
   reject: "Rejecting work",
   overturn: "Overturning the rejection",
   reopen: "Reopening work",
-  collect: "Collecting the reward",
-  refund: "Taking the reward back",
+  collect: "Claiming the reward",
+  refund: "Refunding the reward",
 };
 
 function WorkDetail({ v }: { v: WorkView }) {
-  const { work, now, hidden } = useSession();
+  const { work, now, hidden, addressText } = useSession();
   const contract = work.contract;
   const title = cleanTitle(v.title) || "Untitled";
   const err = (a: WorkAction) => workActionError(a, work.state!, v, now);
@@ -124,14 +124,13 @@ function WorkDetail({ v }: { v: WorkView }) {
             )}
           </header>
 
-          <OtherToken color={work.state!.rewardColor} />
           {role === "poster" && <PosterActions v={v} />}
           {role === "contributor" && <ContributorActions v={v} />}
           {role === "arbiter" && v.status === WorkStatus.REJECTED && (
-            <Section title="The contributor's work was rejected">
+            <Section title="The contributor's work wasn't accepted">
               <p className="m-0 text-muted">
                 You can overturn the rejection until <Countdown deadline={v.until} before="the appeal window ends, in" after="the appeal window ended" />. Then the
-                contributor collects the reward.
+                contributor can claim the reward.
               </p>
               <div>
                 <Act v={v} a="overturn" label="Overturn the rejection" call={() => overturn(contract!, v)} />
@@ -139,6 +138,7 @@ function WorkDetail({ v }: { v: WorkView }) {
             </Section>
           )}
           {role === "visitor" && <VisitorActions v={v} />}
+          {role !== "poster" && contract && err("refund") === null && <WorkRefund v={v} mine={false} />}
 
           {err("reopen") === null && (
             <Section title={v.status === WorkStatus.ASSIGNED ? "The delivery window has run out" : "The appeal window has run out"}>
@@ -155,11 +155,12 @@ function WorkDetail({ v }: { v: WorkView }) {
             <Facts
               rows={[
                 ["Status", <StatusText {...s} />],
-                ["Reward", <Amount value={v.reward !== null ? amount(v.reward) : "–"} />],
-                ["Who works on it", t.firstToClaim ? "First to claim" : "The poster picks"],
+                ["Reward", <Amount value={night(v.reward)} />],
+                ["Who works on it", t.firstToClaim ? "First to take it" : "The poster picks"],
                 ["Time to deliver", span(t.deliveryWindow)],
                 ["Time to review", span(t.reviewWindow)],
                 ["Final deadline", dateTime(t.deadline)],
+                ["Poster", v.mine ? "You" : <Address tight text={addressText(v.refundTo)} />],
                 ["Arbiter", t.hasArbiter ? `Yes, ${span(t.appealWindow)} to appeal` : "None"],
                 [
                   "Work ID",
@@ -174,8 +175,8 @@ function WorkDetail({ v }: { v: WorkView }) {
           <section className="flex flex-col gap-3">
             <h2 className="m-0 text-[15px] font-semibold">Who sees what</h2>
             <Visibility
-              pub="The terms, the status, and a fresh pseudonym for whoever is assigned"
-              priv="Who applied, who did the work, the submitted link (only the poster can read it), and where the reward goes"
+              pub="The terms, the status, a fresh pseudonym for whoever is assigned, the poster's wallet address, and, once it's claimed, the wallet that was paid"
+              priv="Who applied, what they told the poster, and the submitted link. Only the poster can read it"
             />
           </section>
           {!v.mine && (
@@ -220,24 +221,26 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** Anyone who isn't the poster or assigned: claim it, or apply for it. */
+/** Anyone who isn't the poster or assigned: take it on, or apply for it. */
 function VisitorActions({ v }: { v: WorkView }) {
   const { work, now } = useSession();
   const state = work.state!;
   if (v.status !== WorkStatus.OPEN) {
-    return <Panel className="px-5 py-4 text-muted">{v.status === WorkStatus.PAID ? "Someone delivered it and was paid." : v.status === WorkStatus.REFUNDED ? "The poster took the reward back." : "Someone is working on it."}</Panel>;
+    return <Panel className="px-5 py-4 text-muted">{v.status === WorkStatus.PAID ? "Someone delivered it and was paid." : v.status === WorkStatus.REFUNDED ? "Nobody earned it in time, and the reward was refunded to the poster." : "Someone is working on it."}</Panel>;
   }
+  // Past the final deadline: the refund above is all that's left to do.
+  if (workActionError("refund", state, v, now) === null) return null;
   if (v.terms.firstToClaim) {
     const e = workActionError("claim", state, v, now);
     return (
-      <WalletGate doing="claim it">
-      <Section title="Claim it">
+      <WalletGate doing="take this work">
+      <Section title="Take this work">
         <p className="m-0 text-muted">
-          Claiming gives you {span(v.terms.deliveryWindow)} to deliver, and nobody else can take it meanwhile. The poster can release
-          your claim before you submit, so check in with them if the description asks you to.
+          Taking it gives you {span(v.terms.deliveryWindow)} to deliver, and nobody else can take it meanwhile. The poster can release
+          it before you submit, so check in with them if the description asks you to.
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          <Act v={v} a="claim" label="Claim it" call={() => claim(work.contract!, v, now)} />
+          <Act v={v} a="claim" label="Take this work" call={() => claim(work.contract!, v, now)} />
           {e && <span className="text-sm text-muted">{e}</span>}
         </div>
       </Section>
@@ -399,7 +402,8 @@ function ContributorActions({ v }: { v: WorkView }) {
 }
 
 function ContributorSteps({ v }: { v: WorkView }) {
-  const { work, now } = useSession();
+  const { work, now, nightAddress } = useSession();
+  const payout = usePayout();
   const [link, setLink] = useState("");
   const bytes = new TextEncoder().encode(link.trim()).length;
 
@@ -422,37 +426,70 @@ function ContributorSteps({ v }: { v: WorkView }) {
   }
   if (v.status === WorkStatus.SUBMITTED || v.status === WorkStatus.APPROVED) {
     const ready = workActionError("collect", work.state!, v, now) === null;
+    const late = now >= v.until + work.state!.collectWindow;
     return (
-      <Section title={ready ? "Collect your reward" : "Waiting for the review"}>
+      <Section title={late ? "Too late to claim" : v.status === WorkStatus.APPROVED ? "Your work was accepted" : ready ? "The review time is over" : "In review"}>
         <p className="m-0 text-muted">
-          {v.status === WorkStatus.APPROVED
-            ? "The poster approved it."
-            : ready
-              ? "The review window passed without a review, so the reward is yours."
-              : <>The poster has until the review window ends, <Countdown deadline={v.until} before="in" after="" />, to approve or reject it. If they do nothing, you're paid anyway.</>}{" "}
-          Collect by {dateTime(v.until + work.state!.collectWindow)}. The payout goes to your shielded balance, and nothing links it to you.
+          {late ? (
+            "The time to claim the reward has passed, so it can only go back to the poster."
+          ) : v.status === WorkStatus.APPROVED ? (
+            "The poster accepted it, so the reward is yours."
+          ) : ready ? (
+            "The poster didn't answer in time, so the reward is yours."
+          ) : (
+            <>
+              The poster has <Countdown deadline={v.until} before="" after="no time left" /> to accept or reject it. If they don't answer by {dateTime(v.until)}, you can claim the reward anyway.
+            </>
+          )}
         </p>
         <div>
-          <Act v={v} a="collect" label={`Collect ${v.reward !== null ? `${amount(v.reward)} TEST` : ""}`} call={() => collect(work.contract!, v, toHex(work.state!.rewardColor))} />
+          <Act v={v} a="collect" label={`Claim ${night(v.reward)} NIGHT`} call={() => payout(v.idHex, (to) => collect(work.contract!, v, to))} />
         </div>
+        {!late && <p className="m-0 text-sm text-muted">
+          {ready ? (
+            <>
+              Goes to your connected wallet. {nightAddress && <Address text={nightAddress} />} The payment is public: anyone can see this address and the amount. Claim before{" "}
+              {dateTime(v.until + work.state!.collectWindow)}, or the poster can take the reward back.
+            </>
+          ) : (
+            "Unlocks when the poster accepts your work."
+          )}
+        </p>}
       </Section>
     );
   }
   if (v.status === WorkStatus.REJECTED) {
     return (
-      <Section title="The poster rejected it">
+      <Section title="Not accepted">
         <p className="m-0 text-muted">
           The arbiter can overturn the rejection until <Countdown deadline={v.until} before="the appeal ends, in" after="the appeal ended" />. If they do, you can
-          collect the reward.
+          claim the reward.
         </p>
       </Section>
     );
   }
-  return <Panel tone="ok" className="px-5 py-4 text-fg-2">{v.status === WorkStatus.PAID ? "You were paid for this work." : "This work is closed."}</Panel>;
+  if (v.status === WorkStatus.PAID) return <Paid title="You were paid for this work" idHex={v.idHex} reward={v.reward} />;
+  return <Panel className="px-5 py-4 text-fg-2">This work is closed, and the reward was refunded to the poster.</Panel>;
+}
+
+function WorkRefund({ v, mine }: { v: WorkView; mine: boolean }) {
+  const { work } = useSession();
+  const delivered = v.status === WorkStatus.SUBMITTED || v.status === WorkStatus.APPROVED;
+  return (
+    <Refund
+      reward={v.reward}
+      refundTo={v.refundTo}
+      mine={mine}
+      why={delivered ? "The contributor didn't claim the reward in time" : "The deadline passed and nobody earned it"}
+      title={cleanTitle(v.title) || "Untitled"}
+      disabled={!work.contract}
+      onRefund={() => refundWork(work.contract!, v)}
+    />
+  );
 }
 
 function PosterActions({ v }: { v: WorkView }) {
-  const { work, now } = useSession();
+  const { work, now, addressText } = useSession();
   const state = work.state!;
   const contract = work.contract!;
   const canRefund = workActionError("refund", state, v, now) === null;
@@ -462,8 +499,8 @@ function PosterActions({ v }: { v: WorkView }) {
     <>
       {taking ? <Applications v={v} /> : <PosterMessages v={v} />}
       {v.status === WorkStatus.OPEN && v.terms.firstToClaim && !canRefund && (
-        <Section title="Waiting for someone to claim it">
-          <p className="m-0 text-muted">The first person to claim it gets {span(v.terms.deliveryWindow)} to deliver.</p>
+        <Section title="Waiting for someone to take it">
+          <p className="m-0 text-muted">The first person to take it gets {span(v.terms.deliveryWindow)} to deliver.</p>
           <ShareLink v={v} />
         </Section>
       )}
@@ -484,33 +521,26 @@ function PosterActions({ v }: { v: WorkView }) {
       )}
       {v.status === WorkStatus.SUBMITTED && <Review v={v} />}
       {(v.status === WorkStatus.APPROVED || (v.status === WorkStatus.SUBMITTED && now >= v.until)) && !canRefund && (
-        <Section title="Waiting for the contributor to collect">
+        <Section title="Waiting for the contributor to claim the reward">
           <p className="m-0 text-muted">
-            If they never collect, you can take the reward back after {dateTime(v.until + state.collectWindow)}.
+            The payment to their wallet will be public. If they never claim it, you can refund it after {dateTime(v.until + state.collectWindow)}.
           </p>
         </Section>
       )}
       {v.status === WorkStatus.REJECTED && (
-        <Section title="You rejected it">
+        <Section title="You didn't accept it">
           <p className="m-0 text-muted">
             The arbiter can overturn it until <Countdown deadline={v.until} before="the appeal ends, in" after="the appeal ended" />. After that anyone can reopen it.
           </p>
         </Section>
       )}
-      {canRefund && (
-        <Section title="The reward can come back to you">
-          <p className="m-0 text-muted">
-            {v.status === WorkStatus.SUBMITTED || v.status === WorkStatus.APPROVED
-              ? "The contributor didn't collect in time."
-              : "The deadline passed and nobody earned it."}{" "}
-            It returns to your shielded balance.
-          </p>
-          <div>
-            <Act v={v} a="refund" label={`Take back ${v.reward !== null ? `${amount(v.reward)} TEST` : "the reward"}`} call={() => refundWork(contract, v, toHex(work.state!.rewardColor))} />
-          </div>
-        </Section>
+      {canRefund && <WorkRefund v={v} mine />}
+      {v.status === WorkStatus.REFUNDED && (
+        <Panel className="px-5 py-4 text-muted">
+          {night(v.reward)} NIGHT is back in the wallet you posted from. <Address text={addressText(v.refundTo)} />
+        </Panel>
       )}
-      {v.status === WorkStatus.PAID && <Panel tone="ok" className="px-5 py-4 text-fg-2">Delivered and paid.</Panel>}
+      {v.status === WorkStatus.PAID && <Panel tone="ok" className="px-5 py-4 text-fg-2">Delivered, and {night(v.reward)} NIGHT paid to the contributor.</Panel>}
     </>
   );
 }
@@ -605,7 +635,7 @@ function Applications({ v }: { v: WorkView }) {
   );
 }
 
-/** After assigning (or a claim): the conversations, with the contributor's first. */
+/** After assigning (or someone taking it): the conversations, with the contributor's first. */
 function PosterMessages({ v }: { v: WorkView }) {
   const { work } = useSession();
   const inbox = useInboxFor(v);
@@ -637,12 +667,12 @@ function Contact({ v, a, assignable, contributor = false }: { v: WorkView; a: In
     <Panel tone={contributor ? "navy" : "plain"} className="flex flex-col gap-3 px-5 py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <span className="font-medium">
-          {cleanTitle(a.name) || (intro ? "The person who claimed it" : "No name given")}
+          {cleanTitle(a.name) || (intro ? "The person who took it" : "No name given")}
           {contributor && <span className="ml-2 text-[13px] font-normal text-private">{intro ? "Working on it" : "Assigned"}</span>}
         </span>
         <span className="font-mono text-[12px] text-faint">{short(toHex(a.pseudonym), 6, 4)}</span>
       </div>
-      {intro && <span className="text-[13px] text-warn">They say they claimed it. The chain can't confirm who claimed, so don't share anything you wouldn't tell the claimer.</span>}
+      {intro && <span className="text-[13px] text-warn">They say they took it on. The chain can't confirm who did, so don't share anything you wouldn't tell that person.</span>}
       {a.links.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
           {a.links.map((l, i) => (
@@ -692,10 +722,10 @@ function Review({ v }: { v: WorkView }) {
       <p className="m-0 text-muted">
         {inWindow ? (
           <>
-            <Countdown deadline={v.until} before="You have" after="" /> to approve or reject it. If you do nothing, the contributor is paid anyway.
+            <Countdown deadline={v.until} before="You have" after="" /> to accept or reject it. If you do nothing, the contributor can claim the {night(v.reward)} NIGHT without you.
           </>
         ) : (
-          "You didn't review it in time, so the contributor can collect."
+          "You didn't review it in time, so the contributor can claim the reward."
         )}
       </p>
       {link === null ? (
@@ -713,7 +743,7 @@ function Review({ v }: { v: WorkView }) {
       {failed && <p className="m-0 text-sm text-bad">{failed}</p>}
       {inWindow && (
         <div className="flex flex-wrap gap-3">
-          <Act v={v} a="approve" label="Approve" call={() => approve(work.contract!, v)} />
+          <Act v={v} a="approve" label="Accept the work" call={() => approve(work.contract!, v)} />
           <Act v={v} a="reject" variant="ghost" label={v.terms.hasArbiter ? "Reject (the arbiter can overturn it)" : "Reject and reopen it"} call={() => reject(work.contract!, v, now)} />
         </div>
       )}

@@ -1,8 +1,8 @@
 // A backup of this wallet account's keys for one board: the private state of
 // each of the board's contracts, exported by midnight-js and encrypted under
-// the passphrase, plus the board code and token address so a new browser knows
-// what to join. Losing the private state loses the keys that read answers and
-// claim refunds, and nobody can recover them, so this file is the only copy.
+// the passphrase, plus the board code so a new browser knows what to join.
+// Losing the private state loses the keys that read answers and prove who did
+// a piece of work, and nobody can recover them, so this file is the only copy.
 import type { PrivateStateExport, PrivateStateProvider, SigningKeyExport } from "@midnightntwrk/midnight-js-types";
 import { PRIVATE_STATE_ID } from "@/midnight/contract";
 
@@ -21,7 +21,6 @@ export interface Backup {
   network: string;
   createdAt: string;
   board: BoardAddresses;
-  token: string | null;
   /** Each contract's private state, by address. */
   states: Record<string, PrivateStateExport>;
   /** The keys of contracts this account deployed (maintenance authority), if any. */
@@ -40,7 +39,7 @@ export function boardAddresses(board: BoardAddresses): string[] {
  * encrypted with the store's passphrase. Each contract's states are reached
  * through `forContract(address)` (Midnight.js 5).
  */
-export async function makeBackup(provider: PrivateStateProvider, network: string, board: BoardAddresses, token: string | null): Promise<Backup> {
+export async function makeBackup(provider: PrivateStateProvider, network: string, board: BoardAddresses): Promise<Backup> {
   const states: Record<string, PrivateStateExport> = {};
   for (const address of boardAddresses(board)) {
     if ((await provider.forContract(address).get(PRIVATE_STATE_ID)) === null) continue;
@@ -53,7 +52,7 @@ export async function makeBackup(provider: PrivateStateProvider, network: string
   } catch {
     // None: this account hasn't deployed a contract.
   }
-  return { kind: BACKUP_KIND, version: 1, network, createdAt: new Date().toISOString(), board, token, states, signingKeys };
+  return { kind: BACKUP_KIND, version: 1, network, createdAt: new Date().toISOString(), board, states, signingKeys };
 }
 
 export function backupFileName(b: Backup): string {
@@ -73,13 +72,13 @@ export function parseBackup(text: string): Backup {
   if (!b || b.kind !== BACKUP_KIND || b.version !== 1 || typeof b.network !== "string" || !b.board || !b.states) throw bad;
   const { verified, work, factor, signed } = b.board;
   const opt = (a: unknown) => a === null || (typeof a === "string" && ADDRESS.test(a));
-  if (typeof verified !== "string" || !ADDRESS.test(verified) || ![work, factor, signed].every(opt) || !opt(b.token ?? null)) throw bad;
+  if (typeof verified !== "string" || !ADDRESS.test(verified) || ![work, factor, signed].every(opt)) throw bad;
   const known = new Set(boardAddresses(b.board as BoardAddresses));
   for (const [address, e] of Object.entries(b.states)) {
     if (!known.has(address) || e?.format !== "midnight-private-state-export" || typeof e.encryptedPayload !== "string" || typeof e.salt !== "string") throw bad;
   }
   if (b.signingKeys && b.signingKeys.format !== "midnight-signing-key-export") throw bad;
-  return { ...(b as Backup), token: b.token ?? null, signingKeys: b.signingKeys ?? null };
+  return { ...(b as Backup), signingKeys: b.signingKeys ?? null };
 }
 
 /** The contracts in the backup this browser already holds keys for: restoring replaces those. */

@@ -6,13 +6,13 @@ import { useWallet } from "@/hooks/use-wallet";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { DETAILS_MAX, parseAmount, postTime, TITLE_MAX } from "@/midnight/private-bounties-api";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
-import { amount, dateTime, span } from "~/lib/format";
+import { dateTime, night, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import { postWork, termsError } from "~/midnight/work-api";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
 import { KindCard, Loading } from "~/pages/board";
-import { MintButton } from "~/components/mint-button";
+import { NOT_ENOUGH, PublicPost, RewardField, useReward } from "~/components/money";
 import { Amount, Button, cx, Field, Input, LinkButton, Panel, Textarea, Visibility } from "~/components/ui";
 
 const DAY = 86_400n;
@@ -27,8 +27,8 @@ export function PostStart() {
       </header>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">
         <KindCard to={{ name: "post-work" }} title="Reviewed work" foot="Building, writing, design, events, community work">
-          You pick an applicant or let someone claim it. They deliver within a window, and you approve before they're paid. If you
-          don't review in time, they're paid anyway.
+          You pick an applicant or let someone take it. They deliver within a window, and claim the reward once you accept the work. If
+          you don't review in time, they can claim it anyway.
         </KindCard>
         <KindCard to={{ name: "post-answer" }} title="Verified answer" foot="Puzzles, crypto challenges, verified data">
           A zero-knowledge proof checks the answer and pays the solver in the same transaction. Only you can read the answer.
@@ -65,7 +65,7 @@ function days(text: string): bigint | null {
 }
 
 function PostWorkForm() {
-  const { work, now, colorHex, rewardBalance, run, deployment } = useSession();
+  const { work, now, payTo, run, deployment } = useSession();
   const state = work.state!;
   const [step, setStep] = useState<"edit" | "review">("edit");
   const [title, setTitle] = useState("");
@@ -78,14 +78,13 @@ function PostWorkForm() {
   const [arbiter, setArbiter] = useState("");
   const [appeal, setAppeal] = useState("7");
 
-  const parsedReward = parseAmount(reward);
+  const { reward: parsedReward, short } = useReward(reward);
   const arbiterHex = arbiter.trim().toLowerCase();
   const arbiterOk = arbiterHex === "" || /^[0-9a-f]{64}$/.test(arbiterHex);
   const input = {
     title,
     details,
     reward: parsedReward ?? 0n,
-    colorHex: colorHex ?? "",
     firstToClaim,
     deliveryWindow: days(deliver) ?? 0n,
     reviewWindow: days(review) ?? 0n,
@@ -94,20 +93,19 @@ function PostWorkForm() {
     appealWindow: days(appeal) ?? 0n,
     postedAt: postTime(Number(now) * 1000),
   };
-  const short = parsedReward !== null && rewardBalance !== null && rewardBalance < parsedReward;
   const error =
     parsedReward === null
       ? "Enter the reward as a whole number"
       : !arbiterOk
         ? "An arbiter ID is 64 hex characters"
-        : (termsError(state, input, now) ?? (short ? "Your wallet doesn't hold enough TEST" : null));
+        : (termsError(state, input, now) ?? (short ? NOT_ENOUGH : null));
   const claimsClose = input.deadline - input.deliveryWindow + 60n;
   const shownTitle = cleanTitle(title) || "Untitled work";
   const { contract, providers, address } = { contract: work.contract, providers: work.providers, address: work.address };
 
   const post = async () => {
     if (!contract || !providers || !address || error) return;
-    const out = await run("Posting work", shownTitle, () => postWork(contract, providers, address, input), {
+    const out = await run("Posting work", shownTitle, async () => postWork(contract, providers, address, input, await payTo()), {
       href: (r) => href({ name: "work", address, id: toHex(r.id) }),
     });
     if (out) go({ name: "work", address, id: toHex(out.id) });
@@ -119,18 +117,18 @@ function PostWorkForm() {
         <Panel className="flex flex-col gap-3 p-5">
           <span className="text-[13px] font-medium text-muted">You are posting</span>
           <span className="text-lg leading-snug font-semibold break-words">{shownTitle}</span>
-          <Amount value={parsedReward !== null ? amount(parsedReward) : "–"} className="text-3xl" />
+          <Amount value={parsedReward !== null ? night(parsedReward) : "–"} className="text-3xl" />
           <ul className="m-0 flex list-disc flex-col gap-1.5 pl-4.5 text-sm text-fg-2 marker:text-faint">
-            <li>{firstToClaim ? "Anyone can claim it; you can cut a claim short, with notice" : "You read applications and pick who works on it"}</li>
+            <li>{firstToClaim ? "The first person to take it gets it; you can cut that short, with notice" : "You read applications and pick who works on it"}</li>
             <li>They have {days(deliver) ? span(days(deliver)!) : "–"} to deliver</li>
-            <li>You have {days(review) ? span(days(review)!) : "–"} to review, or they're paid anyway</li>
+            <li>You have {days(review) ? span(days(review)!) : "–"} to review, or they can claim the reward anyway</li>
             <li>{input.arbiter ? `An arbiter can overturn a rejection within ${days(appeal) ? span(days(appeal)!) : "–"}` : "No arbiter: a rejection reopens the work"}</li>
           </ul>
         </Panel>
         <Visibility
-          pub="Title, description, reward, the windows and deadline, the status, and a pseudonym for whoever is assigned"
+          pub="Title, description, the windows and deadline, the status, a pseudonym for whoever is assigned, the reward, your wallet address, and the wallet that gets paid"
           privLabel="Never public"
-          priv="Who you are, who applied, who did the work, what they submitted, and where the reward goes"
+          priv="Who applied, what they told you, and what they submitted"
         />
         <p className="m-0 text-[13px] text-muted">
           Applications and chat travel over public relays. They can't read them, but they see your IP address and can tell that your
@@ -164,16 +162,11 @@ function PostWorkForm() {
             <Field id="details" label="What the work is" aside={`${[...details.trim()].length}/${DETAILS_MAX}`}>
               <Textarea id="details" rows={5} value={details} onChange={(e) => setDetails(e.target.value)} placeholder="What should be delivered, and how you'll judge it. The contributor submits a link." />
             </Field>
-            <Field id="reward" label="Reward" aside={short ? <MintButton /> : undefined} hint={<span className="text-[13px] text-muted">{rewardBalance !== null ? `You hold ${amount(rewardBalance)} TEST. ` : ""}At least {amount(state.minReward)}. Locked in the contract until it's paid or comes back to you.</span>}>
-              <div className="flex h-11 items-center rounded-lg border border-line-strong bg-surface pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
-                <input id="reward" inputMode="numeric" value={reward} onChange={(e) => setReward(e.target.value)} className="h-full min-w-0 flex-1 border-0 bg-transparent px-3 tabular text-fg outline-none" />
-                <span className="text-sm text-muted">TEST</span>
-              </div>
-            </Field>
+            <RewardField value={reward} onChange={setReward} min={state.minReward} />
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className="mb-2 text-sm font-medium">Who works on it</legend>
               <div role="group" className="flex gap-0.5 rounded-lg bg-chip p-0.5">
-                {([[false, "You pick an applicant"], [true, "First to claim"]] as const).map(([v, label]) => (
+                {([[false, "You pick an applicant"], [true, "First to take it"]] as const).map(([v, label]) => (
                   <button key={label} type="button" aria-pressed={firstToClaim === v} onClick={() => setFirstToClaim(v)} className={cx("h-9 flex-1 rounded-md text-sm font-medium transition-colors", firstToClaim === v ? "bg-page text-fg shadow-sm ring-1 ring-line" : "text-muted hover:text-fg")}>
                     {label}
                   </button>
@@ -181,7 +174,7 @@ function PostWorkForm() {
               </div>
               <span className="text-[13px] text-muted">
                 {firstToClaim
-                  ? "For small, well-defined tasks. Anyone can claim it at once; if a claim goes nowhere, you can cut it short, with notice."
+                  ? "For small, well-defined tasks. Anyone can take it at once; if it goes nowhere, you can cut it short, with notice."
                   : "Applications with a plan arrive on this bounty's page, where you can chat with each applicant and assign one of them."}
               </span>
             </fieldset>
@@ -191,8 +184,8 @@ function PostWorkForm() {
               <DaysField id="deadline" label="Final deadline" value={deadline} onChange={setDeadline} suffix="days from now" />
             </div>
             <span className="-mt-3 text-[13px] text-muted">
-              Claims and assignments close on {dateTime(claimsClose)}, when a full delivery window no longer fits before the deadline.
-              Work nobody delivered comes back to you after the deadline.
+              New people can start until {dateTime(claimsClose)}, while a full delivery window still fits before the deadline.
+              If nobody delivers by the deadline, you can refund the reward to your wallet.
             </span>
             <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
               <legend className="mb-2 text-sm font-medium">Arbiter (optional)</legend>
@@ -223,8 +216,8 @@ function PostWorkForm() {
                 [
                   ["Title", shownTitle],
                   ["What the work is", details.trim()],
-                  ["Reward", `${parsedReward !== null ? amount(parsedReward) : "–"} TEST`],
-                  ["Who works on it", firstToClaim ? "First to claim" : "You pick an applicant"],
+                  ["Reward", `${parsedReward !== null ? night(parsedReward) : "–"} NIGHT`],
+                  ["Who works on it", firstToClaim ? "First to take it" : "You pick an applicant"],
                   ["Time to deliver", span(input.deliveryWindow)],
                   ["Time to review", span(input.reviewWindow)],
                   ["Final deadline", dateTime(input.deadline)],
@@ -237,16 +230,16 @@ function PostWorkForm() {
                 </div>
               ))}
             </dl>
-            <Panel tone="warn" className="px-5 py-4 text-sm text-fg-2">
-              The title and description are public forever. Once someone has submitted, you can't take the reward back until it's
-              gone uncollected for {span(state.collectWindow)} after the review window.
-            </Panel>
+            <PublicPost>
+              {" "}
+              Once someone has submitted, you can refund the reward only if it goes unclaimed for {span(state.collectWindow)} after the review window.
+            </PublicPost>
             <div className="flex flex-wrap justify-end gap-3 border-t border-line pt-5">
               <Button variant="ghost" size="lg" onClick={() => setStep("edit")} disabled={deployment.busy !== null}>
                 Edit
               </Button>
               <Button size="lg" disabled={error !== null || deployment.busy !== null || !contract} busy={deployment.busy === "Posting work"} onClick={() => void post()}>
-                Sign and post
+                Approve and post
               </Button>
             </div>
           </section>

@@ -16,7 +16,7 @@ import * as Signed from "../../../contract/managed/bounty_signed_record/contract
 import { posterKeyFor } from "../../../contract/keys.js";
 import { NO_SIGNATURE, witnesses, type SchnorrSignature } from "../../../contract/witnesses.js";
 import type { PrivateBountiesPrivateState } from "@/midnight/contract";
-import { freshCoin, newPrivateState, tokenColor } from "@/midnight/private-bounties-api";
+import { newPrivateState } from "@/midnight/private-bounties-api";
 import {
   factorAnswer,
   issueRecord,
@@ -39,7 +39,8 @@ type PS = PrivateBountiesPrivateState;
 const POSTER_PK = "b0".repeat(32);
 const SOLVER_PK = "a0".repeat(32);
 const ADDRESS = sampleContractAddress();
-const COLOR = tokenColor(sampleContractAddress());
+const POSTER_WALLET = { bytes: new Uint8Array(32).fill(0xb1) };
+const WORKER_WALLET = { bytes: new Uint8Array(32).fill(0xa1) };
 const nowSec = (): bigint => BigInt(Math.floor(Date.now() / 1000));
 
 // The two contracts' circuits take the same context, so one board class runs either.
@@ -53,7 +54,7 @@ class Board {
   static async create(t: Template, poster: PS): Promise<Board> {
     const b = new Board(t);
     const c = t === "factor" ? new Factor.Contract(witnesses) : new Signed.Contract(witnesses);
-    b.data = (await c.initialState(createConstructorContext(poster, POSTER_PK), COLOR.bytes, 1n, 0n, ...((t === "factor" ? [60n] : []) as [bigint]))).currentContractState.data;
+    b.data = (await c.initialState(createConstructorContext(poster, POSTER_PK), 1n, 0n, ...((t === "factor" ? [60n] : []) as [bigint]))).currentContractState.data;
     return b;
   }
   get ledger(): TemplateLedger {
@@ -99,7 +100,7 @@ async function submitAs(board: Board, t: Template, id: Uint8Array, answer: bigin
     board.time = usableAt;
   }
   const fn = (ctx: CircuitContext<PS>) =>
-    t === "factor" ? factorCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n), usableAt) : signedCircuits.submit(ctx, id, freshCoin(COLOR.hex, 0n));
+    t === "factor" ? factorCircuits.submit(ctx, id, WORKER_WALLET, usableAt) : signedCircuits.submit(ctx, id, WORKER_WALLET);
   return { error: await board.errorOf("submit", SOLVER_PK, ps, fn), run: () => board.call("submit", SOLVER_PK, ps, fn) };
 }
 
@@ -107,7 +108,7 @@ describe("factor, against the compiled contract", { timeout: 120_000 }, () => {
   const N = 2147483647n * 2147483629n;
   const post = () =>
     posted("factor", (salt, key) => (ctx) =>
-      factorCircuits.postBounty(ctx, salt, freshCoin(COLOR.hex, 100n), Factor.pureCircuits.posterPublicKey(key), N, nowSec() + 3600n, "Factor it", "N is a product of two primes.", nowSec() - 60n),
+      factorCircuits.postBounty(ctx, salt, 100n, POSTER_WALLET, Factor.pureCircuits.posterPublicKey(key), N, nowSec() + 3600n, "Factor it", "N is a product of two primes.", nowSec() - 60n),
     );
 
   it("templateSubmitError agrees with the circuit, and the poster reads the factors", async () => {
@@ -138,7 +139,7 @@ describe("signed record, against the compiled contract", { timeout: 120_000 }, (
     const stranger = newIssuerKey();
     const type = "Bank statement v1";
     const { board, poster, id, v } = await posted("signed", (salt, key) => (ctx) =>
-      signedCircuits.postBounty(ctx, salt, freshCoin(COLOR.hex, 100n), Signed.pureCircuits.publicKey(key), issuer.pk, schemaTag(type), 1n, 3000n, nowSec() + 3600n, "Income of at least 3,000", "A bank statement.", nowSec() - 60n),
+      signedCircuits.postBounty(ctx, salt, 100n, POSTER_WALLET, Signed.pureCircuits.publicKey(key), issuer.pk, schemaTag(type), 1n, 3000n, nowSec() + 3600n, "Income of at least 3,000", "A bank statement.", nowSec() - 60n),
     );
     const cases = [
       await issueRecord(issuer.sk, type, [5000n, 1n, 2n]), // passes

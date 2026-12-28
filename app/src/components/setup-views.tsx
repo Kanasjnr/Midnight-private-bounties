@@ -1,5 +1,6 @@
 // The setup screens, as plain views: everything they show and do comes in as
 // props, so each one can be rendered on its own.
+import { FAUCETS } from "~/lib/faucet";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Check, ChevronLeft } from "lucide-react";
 import type { SetupStage } from "~/lib/setup-stage";
@@ -30,7 +31,7 @@ export function SetupFrame({ network, about, step, title, lead, children }: { ne
     <div className="flex min-h-screen flex-col">
       {network !== "mainnet" && (
         <div role="note" className="bg-chip px-4 py-2 text-center text-[13px] text-muted">
-          {networkName(network)} is a test network. NIGHT, DUST and TEST here have no value.
+          {networkName(network)} is a test network. NIGHT and DUST here have no value.
         </div>
       )}
       <header className="flex min-h-16 items-center justify-between border-b border-line px-4 sm:px-8">
@@ -93,12 +94,12 @@ export const ABOUT: Record<Exclude<SetupStage, "opening" | "joining"> | "forgot"
     title: "A few short steps",
     text: "You do this once in each browser. After that, you only type your passphrase.",
     note: ["Just looking?", "You can read every bounty on a board without setting anything up."],
-    stays: ["Stays with you", "Who you are. A bounty never shows which wallet posted or solved it."],
+    stays: ["Stays with you", "Your answers, and what people send you. Your wallet address and the amounts are public, as NIGHT payments always are."],
   },
   "new-passphrase": {
     over: "You are protecting",
     title: "The keys to your bounties",
-    text: "They open the answers people send you, claim your refunds and get you paid.",
+    text: "They open the answers people send you, and prove that work you did is yours.",
     note: ["If you forget it", "Nobody can reset it, including us. You would lose those keys."],
     stays: ["Stays with you", "The passphrase is never sent or saved anywhere. The keys stay in this browser, encrypted with it."],
   },
@@ -113,7 +114,7 @@ export const ABOUT: Record<Exclude<SetupStage, "opening" | "joining"> | "forgot"
     over: "You are clearing",
     title: "This account's keys",
     text: "Only for this wallet account and only in this browser, but on every network.",
-    note: ["Not affected", "The tokens in your wallet, and bounties already paid."],
+    note: ["Not affected", "The NIGHT in your wallet, bounties already paid, and refunds."],
     stays: ["A backup won't help", "It opens with the passphrase you had when you made it."],
   },
   helper: {
@@ -141,14 +142,14 @@ export const ABOUT: Record<Exclude<SetupStage, "opening" | "joining"> | "forgot"
     over: "You are creating",
     title: "A new board",
     text: "It takes a few minutes. If one part fails, only that part is tried again.",
-    note: ["Public", "The board and the token it pays in."],
+    note: ["Public", "The board, and the wallet that made it."],
     stays: ["Stays with you", "The keys you use on this board."],
   },
   ready: {
     over: "You are ready",
     title: "That's everything",
     text: "Next time, just type your passphrase.",
-    note: ["Board settings", "Invite people, get more test tokens or add bounty types there."],
+    note: ["Board settings", "Invite people or add bounty types there."],
     stays: ["Stays with you", "Your keys, in this browser only."],
   },
 };
@@ -237,7 +238,7 @@ export function WalletView({
           <div className="flex flex-col gap-1">
             <h2 className="m-0 text-[17px] font-semibold">Get a Midnight wallet</h2>
             <p className="m-0 text-muted">
-              A wallet is a browser extension that holds your tokens and asks you before anything is sent. We use 1AM. Install it, create an account, and set it
+              A wallet is a browser extension that holds your NIGHT and asks you before anything is sent. We use 1AM. Install it, create an account, and set it
               to {networkName(network)}.
             </p>
           </div>
@@ -410,7 +411,6 @@ export function ForgotView({ onBack, onClear, clearing, error }: { onBack: () =>
         <strong className="font-semibold">You will lose access to</strong>
         <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-fg-2">
           <li>Answers sent to bounties you posted</li>
-          <li>Refunds you haven't claimed</li>
           <li>Payment for work you're in the middle of</li>
         </ul>
       </Panel>
@@ -454,8 +454,6 @@ export function HelperView({ onWallet, onSkip }: { onWallet: () => void; onSkip:
     </>
   );
 }
-
-const FAUCETS: Record<string, string> = { preview: "https://faucet.preview.midnight.network/", preprod: "https://faucet.preprod.midnight.network/" };
 
 export function DustView({ network, wallet, dustAddress, onSkip }: { network: string; wallet: string; dustAddress: string | null; onSkip: () => void }) {
   const faucet = FAUCETS[network];
@@ -533,7 +531,7 @@ export function BoardView({ onJoin, joining, onCreate, canCreate, noDust, error 
       <Box>
         <div>
           <h2 className="m-0 text-[17px] font-semibold">Start a new board</h2>
-          <p className="m-0 text-muted">We set everything up. You approve four times in your wallet, over a few minutes.</p>
+          <p className="m-0 text-muted">We set everything up. You approve twice in your wallet, over a few minutes. It costs only DUST.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Button size="lg" variant="ghost" disabled={!canCreate || joining || noDust} onClick={onCreate}>
@@ -571,10 +569,8 @@ export function JoiningView({ busy, error, onRetry, onOther }: { busy: boolean; 
 }
 
 const PARTS: Record<CreateStage, [string, string]> = {
-  token: ["Test token", "What rewards are paid in"],
   verified: ["Verified answers", "Bounties a proof checks"],
   work: ["Reviewed work", "Bounties you check yourself"],
-  minted: ["1,000 TEST", "So you can post your first bounty"],
 };
 
 export function CreatingView({ progress, running, error, wallet, ready, onStart, onCancel }: { progress: CreateProgress; running: CreateStage | "open" | null; error: string | null; wallet: string; ready: boolean; onStart: () => void; onCancel: () => void }) {

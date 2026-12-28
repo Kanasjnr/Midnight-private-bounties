@@ -161,9 +161,8 @@ function doneLabel(label: string): string {
   const done: Record<string, string> = {
     "Posting bounty": "Bounty posted",
     "Submitting answer": "Answer submitted, reward paid",
-    "Claiming refund": "Refund claimed",
-    "Minting test tokens": "Test tokens minted",
-    "Deploying the test token": "Test token deployed",
+    "Refunding the reward": "Reward refunded",
+    "Claiming the reward": "Reward sent to your wallet",
     "Starting a board": "Board started",
   };
   return done[label] ?? `${label}: done`;

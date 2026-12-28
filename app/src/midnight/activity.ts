@@ -10,7 +10,7 @@ import { bountyViews } from "@/midnight/private-bounties-api";
 import { ledger as answerLedger } from "@/midnight/contract";
 import { workLedger, workViews } from "~/midnight/work-api";
 import { templateViews, TEMPLATES } from "~/midnight/verified-api";
-import { amount } from "~/lib/format";
+import { night } from "~/lib/format";
 
 export type FeedKind = "answer" | "work" | "factor" | "signed";
 
@@ -51,21 +51,21 @@ export interface ActivityEvent {
 const ANSWER_TEXT: Record<string, string> = {
   postBounty: "New bounty",
   submit: "Solved and paid",
-  refund: "Reward taken back",
+  refund: "Reward refunded",
 };
 
 const WORK_TEXT: Record<string, string> = {
   postWork: "New work",
-  claim: "Claimed",
+  claim: "Someone took it on",
   assign: "Someone was assigned",
-  release: "Notice given on a claim",
+  release: "Notice given",
   submit: "Work delivered",
-  approve: "Work approved",
-  reject: "Work rejected",
+  approve: "Work accepted",
+  reject: "Work not accepted",
   overturn: "Rejection overturned",
   reopen: "Reopened",
-  collect: "Reward collected",
-  refund: "Reward taken back",
+  collect: "Reward paid",
+  refund: "Reward refunded",
 };
 
 /** The bounties in one contract state, for any of the four contracts. */
@@ -166,32 +166,32 @@ const WORDS: Record<Role, Record<string, string>> = {
   poster: {
     postBounty: "You posted it",
     postWork: "You posted it",
-    refund: "You took the reward back",
-    claim: "Someone claimed your work",
+    refund: "The reward came back to your wallet",
+    claim: "Someone took on your work",
     assign: "You assigned it",
-    release: "You gave notice on the claim",
-    approve: "You approved the work",
-    reject: "You rejected the work",
+    release: "You gave notice",
+    approve: "You accepted the work",
+    reject: "You didn't accept the work",
     overturn: "The arbiter overturned your rejection",
     reopen: "Your work was reopened",
     collect: "The contributor was paid",
   },
   worker: {
-    claim: "You claimed it",
+    claim: "You took it on",
     assign: "You were assigned",
-    release: "Your claim was cut short: deliver soon",
+    release: "Your time was cut short: deliver soon",
     submit: "You delivered the work",
-    approve: "Your work was approved",
-    reject: "Your work was rejected",
+    approve: "Your work was accepted: claim the reward",
+    reject: "Your work wasn't accepted",
     overturn: "The rejection was overturned",
     reopen: "It was reopened",
     collect: "You were paid",
-    refund: "The poster took the reward back",
+    refund: "The reward was refunded to the poster",
   },
   applicant: {
     assign: "The poster assigned someone",
     reopen: "It was reopened",
-    refund: "The poster took the reward back",
+    refund: "The reward was refunded to the poster",
   },
   solver: { submit: "You solved it and were paid" },
 };
@@ -200,7 +200,7 @@ const WORDS: Record<Role, Record<string, string>> = {
 export function wording(e: ActivityEvent, role: Role): string | null {
   const circuit = e.circuit;
   if (role === "poster" && circuit === "submit") return e.kind === "work" ? "Work was delivered: review it" : "Solved: the answer is ready to read";
-  if (role === "poster" && (circuit === "postBounty" || circuit === "postWork")) return `You posted it${e.reward !== null ? ` with ${amount(e.reward)} TEST` : ""}`;
+  if (role === "poster" && (circuit === "postBounty" || circuit === "postWork")) return `You posted it${e.reward !== null ? ` with ${night(e.reward)} NIGHT` : ""}`;
   return WORDS[role][circuit] || null;
 }
 

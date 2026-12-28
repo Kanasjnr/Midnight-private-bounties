@@ -8,44 +8,41 @@ import { setupStage, type SetupFacts } from "~/lib/setup-stage";
 import { forgetReturn, returnTo } from "~/router";
 
 afterEach(cleanup);
-const [T, V, W] = ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32)];
+const [V, W] = ["bb".repeat(32), "cc".repeat(32)];
 
 describe("creating a board", () => {
   const steps = (over: Partial<CreateSteps> = {}): CreateSteps => ({
-    token: vi.fn(async () => T),
     verified: vi.fn(async () => V),
     work: vi.fn(async () => W),
-    minted: vi.fn(async () => {}),
     ...over,
   });
 
-  it("runs the four parts in order and saves each one as it lands", async () => {
+  it("runs both parts in order and saves each one as it lands", async () => {
     const saves: CreateProgress[] = [];
     const s = steps();
-    expect(await createBoard({}, s, (p) => saves.push(p))).toEqual({ token: T, verified: V, work: W, minted: true });
-    expect(saves.map((p) => Object.keys(p).length)).toEqual([1, 2, 3, 4]);
-    expect(s.verified).toHaveBeenCalledWith(T);
-    expect(s.minted).toHaveBeenCalledWith(T);
+    expect(await createBoard({}, s, (p) => saves.push(p))).toEqual({ verified: V, work: W });
+    expect(saves).toEqual([{ verified: V }, { verified: V, work: W }]);
   });
 
   it("goes on from the part that failed, without repeating the others", async () => {
     let saved: CreateProgress = {};
     const save = (p: CreateProgress) => void (saved = p);
     await expect(createBoard(saved, steps({ work: () => Promise.reject(new Error("rejected in the wallet")) }), save)).rejects.toThrow("rejected in the wallet");
-    expect(saved).toEqual({ token: T, verified: V });
+    expect(saved).toEqual({ verified: V });
     // Through storage, as after a reload.
     const again = steps();
     await createBoard(parseProgress(JSON.stringify(saved)), again, save);
-    expect(again.token).not.toHaveBeenCalled();
     expect(again.verified).not.toHaveBeenCalled();
     expect(again.work).toHaveBeenCalledOnce();
-    expect(saved).toEqual({ token: T, verified: V, work: W, minted: true });
+    expect(saved).toEqual({ verified: V, work: W });
   });
 
   it("ignores saved progress it can't read", () => {
     expect(parseProgress(null)).toEqual({});
     expect(parseProgress("{nope")).toEqual({});
-    expect(parseProgress('{"token":"zz","minted":"yes"}')).toEqual({});
+    expect(parseProgress('{"verified":"zz"}')).toEqual({});
+    // Half-made boards from when rewards were a test token can't be finished in NIGHT.
+    expect(parseProgress(JSON.stringify({ token: W, verified: V }))).toEqual({});
   });
 });
 
@@ -160,8 +157,8 @@ describe("setup screens", () => {
   });
   it("offers to go on with a board that stopped part way", async () => {
     const start = vi.fn();
-    render(<CreatingView progress={{ token: T }} running={null} error="Rejected in the wallet" wallet="1AM" ready onStart={start} onCancel={vi.fn()} />);
-    expect(screen.getByText("Test token")).toHaveTextContent("(done)");
+    render(<CreatingView progress={{ verified: V }} running={null} error="Rejected in the wallet" wallet="1AM" ready onStart={start} onCancel={vi.fn()} />);
+    expect(screen.getByText("Verified answers")).toHaveTextContent("(done)");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(start).toHaveBeenCalledOnce();
   });

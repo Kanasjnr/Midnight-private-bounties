@@ -128,7 +128,7 @@ export function Chip({ children, className }: { children: ReactNode; className?:
 }
 
 /** An amount in the mono face with its unit after it. */
-export function Amount({ value, unit = "TEST", className }: { value: string; unit?: string; className?: string }) {
+export function Amount({ value, unit = "NIGHT", className }: { value: string; unit?: string; className?: string }) {
   return (
     <span className={cx("whitespace-nowrap", className)}>
       <span className="tabular font-medium">{value}</span> <span className="text-[0.8em] font-normal text-faint">{unit}</span>

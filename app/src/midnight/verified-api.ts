@@ -23,9 +23,9 @@ import { posterKeyFor } from "../../../contract/keys.js";
 import { signRecord } from "../../../contract/signing.js";
 import { NO_ANSWER, NO_SIGNATURE, randomScalar, witnesses, type SchnorrSignature } from "../../../contract/witnesses.js";
 import { PRIVATE_STATE_ID, type PrivateBountiesPrivateState } from "@/midnight/contract";
+import type { UserAddressValue } from "@/lib/addresses";
 import { contractStateData, type ContractProviders } from "@/midnight/providers";
 import {
-  freshCoin,
   listingError,
   MIN_REWARD,
   MIN_WINDOW,
@@ -61,7 +61,7 @@ export const TEMPLATES = {
     board: {
       contract: new Factor.Contract(witnesses),
       ledger: Factor.ledger,
-      args: (s) => [s.rewardColor, s.minReward, s.minWindow, s.commitDelay],
+      args: (s) => [s.minReward, s.minWindow, s.commitDelay],
     } satisfies BoardTemplate<Factor.Ledger>,
   },
   signed: {
@@ -75,17 +75,17 @@ export const TEMPLATES = {
     board: {
       contract: new Signed.Contract(witnesses),
       ledger: Signed.ledger,
-      args: (s) => [s.rewardColor, s.minReward, s.minWindow],
+      args: (s) => [s.minReward, s.minWindow],
     } satisfies BoardTemplate<Signed.Ledger>,
   },
 } as const;
 
-export async function deployTemplate(t: Template, providers: TemplateProviders, colorBytes: Uint8Array) {
+export async function deployTemplate(t: Template, providers: TemplateProviders) {
   const deployed = await deployImmutable(providers, {
     compiledContract: TEMPLATES[t].compiled as never,
     privateStateId: PRIVATE_STATE_ID,
     initialPrivateState: newPrivateState(),
-    args: [colorBytes, MIN_REWARD, MIN_WINDOW, ...(t === "factor" ? [COMMIT_DELAY] : [])],
+    args: [MIN_REWARD, MIN_WINDOW, ...(t === "factor" ? [COMMIT_DELAY] : [])],
   });
   return { contract: deployed as unknown as TemplateContract, address: (deployed as { deployTxData: { public: { contractAddress: string } } }).deployTxData.public.contractAddress };
 }
@@ -237,7 +237,10 @@ export interface TemplateView {
   status: Status;
   deadline: bigint;
   postedAt: bigint | null;
-  reward: bigint | null;
+  /** In STAR. */
+  reward: bigint;
+  /** The wallet a refund goes back to, 32 bytes. */
+  refundTo: Uint8Array;
   mine: boolean;
   /** factor: N. */
   n?: bigint;
@@ -258,7 +261,8 @@ export function templateViews(t: Template, state: TemplateLedger, address: Contr
       status: b.status as unknown as Status,
       deadline: b.deadline,
       postedAt: listing?.postedAt ?? null,
-      reward: listing?.reward ?? null,
+      reward: b.reward,
+      refundTo: b.refundTo.bytes,
       mine: ps !== null && same(posterPseudonym(address, id, ps.sk), b.poster),
     };
     if (t === "factor") base.n = (b as Factor.Bounty).target;
@@ -306,7 +310,6 @@ export function templateSubmitError(v: TemplateView, now: bigint, answer: bigint
 
 export function templateRefundError(v: TemplateView, now: bigint): string | null {
   if (v.status !== Status.OPEN) return "Bounty is closed";
-  if (!v.mine) return "Only the poster can refund";
   return now < v.deadline ? "Deadline has not passed" : null;
 }
 
@@ -315,9 +318,9 @@ export function templateRefundError(v: TemplateView, now: bigint): string | null
 export interface TemplatePost {
   title: string;
   details: string;
+  /** In STAR. */
   reward: bigint;
   deadline: bigint;
-  colorHex: string;
   postedAt?: bigint;
   n?: bigint;
   rule?: { issuerPk: { x: bigint; y: bigint }; schema: bigint; field: number; threshold: bigint };
@@ -337,26 +340,27 @@ export function templatePostError(t: Template, state: TemplateLedger, p: Templat
   const postedAt = p.postedAt ?? postTime(Number(now) * 1000);
   if (p.deadline < postedAt + state.minWindow) return "Deadline is too soon";
   if (p.deadline > postedAt + MAX_OPEN) return "Deadline is too far away";
-  if (p.reward <= 0n) return "Reward has no value";
   if (p.reward < state.minReward) return "Reward is below the minimum";
+  if (p.reward <= 0n) return "Reward has no value";
   return null;
 }
 
-export async function postTemplate(t: Template, contract: TemplateContract, providers: TemplateProviders, address: ContractAddress, p: TemplatePost) {
+/** `refundTo` is the poster's wallet, where an unsolved bounty's reward goes back. */
+export async function postTemplate(t: Template, contract: TemplateContract, providers: TemplateProviders, address: ContractAddress, p: TemplatePost, refundTo: UserAddressValue) {
   const ps = await readTemplateState(providers, address);
   if (!ps?.posterSeed) throw new Error("This browser has no poster seed for this contract: rejoin it first.");
   const salt = randomBytes32();
   const id = Factor.pureCircuits.bountyIdFor(salt, ps.sk);
   const key = await posterKeyFor(ps.posterSeed, address, id);
   const posterPk = Factor.pureCircuits.posterPublicKey(key);
-  const reward = freshCoin(p.colorHex, p.reward);
   const postedAt = p.postedAt ?? postTime();
   const tx =
     t === "factor"
-      ? await (contract as FoundContract<FactorContract>).callTx.postBounty(salt, reward, posterPk, p.n!, p.deadline, p.title.trim(), p.details.trim(), postedAt)
+      ? await (contract as FoundContract<FactorContract>).callTx.postBounty(salt, p.reward, refundTo, posterPk, p.n!, p.deadline, p.title.trim(), p.details.trim(), postedAt)
       : await (contract as FoundContract<SignedContract>).callTx.postBounty(
           salt,
-          reward,
+          p.reward,
+          refundTo,
           posterPk,
           p.rule!.issuerPk,
           p.rule!.schema,
@@ -384,7 +388,8 @@ export async function submitTemplate(
   v: TemplateView,
   answer: bigint[],
   signature: SchnorrSignature = NO_SIGNATURE,
-  colorHex: string,
+  /** The solver's wallet, which the reward is paid to. */
+  to: UserAddressValue,
   onWait?: (usableAt: bigint) => void,
 ) {
   const base = await readTemplateState(providers, address);
@@ -393,7 +398,7 @@ export async function submitTemplate(
     await providers.privateStateProvider.forContract(address).set(PRIVATE_STATE_ID, s);
   };
   assertTimeToSubmit(v.deadline);
-  let submit = () => (contract as FoundContract<SignedContract>).callTx.submit(v.id, freshCoin(colorHex, 0n));
+  let submit = () => (contract as FoundContract<SignedContract>).callTx.submit(v.id, to);
   if (v.template === "factor") {
     const factor = contract as FoundContract<FactorContract>;
     const read = await providers.publicDataProvider.queryContractState(address);
@@ -405,7 +410,7 @@ export async function submitTemplate(
       (digest, at) => factor.callTx.commit(digest, at),
       onWait,
     );
-    submit = () => factor.callTx.submit(v.id, freshCoin(colorHex, 0n), usableAt) as never;
+    submit = () => factor.callTx.submit(v.id, to, usableAt) as never;
   }
   const now = await readTemplateState(providers, address);
   if (!now || toHex(now.sk) !== toHex(base.sk)) throw new Error("This board's keys changed while waiting. Submit again to use the new ones.");
@@ -417,7 +422,8 @@ export async function submitTemplate(
   }
 }
 
-export const refundTemplate = (contract: TemplateContract, v: TemplateView, colorHex: string) => (contract as FoundContract<FactorContract>).callTx.refund(v.id, freshCoin(colorHex, 0n));
+/** Anyone can send it; the NIGHT only goes back to the poster's wallet. */
+export const refundTemplate = (contract: TemplateContract, v: TemplateView) => (contract as FoundContract<FactorContract>).callTx.refund(v.id);
 
 /** The poster decrypts what the solver delivered: the factors, or the record. */
 export async function readTemplateAnswer(state: TemplateLedger, address: ContractAddress, v: TemplateView, posterSeed: Uint8Array): Promise<bigint[]> {

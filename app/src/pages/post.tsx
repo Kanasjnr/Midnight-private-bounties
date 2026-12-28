@@ -17,13 +17,13 @@ import {
   TITLE_MAX,
 } from "@/midnight/private-bounties-api";
 import { toHex } from "@midnightntwrk/midnight-js-utils";
-import { amount, span } from "~/lib/format";
+import { night, span } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import { go, href } from "~/router";
 import { useSession } from "~/session";
 import { Loading } from "~/pages/board";
 import { TemplatePostForm } from "~/pages/post-template";
-import { MintButton } from "~/components/mint-button";
+import { NOT_ENOUGH, PublicPost, RewardField, useReward } from "~/components/money";
 import { Amount, Button, cx, Dot, Field, Input, LinkButton, Panel, Textarea, Visibility } from "~/components/ui";
 
 const PRESETS = [
@@ -112,7 +112,7 @@ function TemplateChoice() {
 }
 
 function PostForm() {
-  const { state, deployment, views, now, colorHex, rewardBalance, run } = useSession();
+  const { state, deployment, views, now, payTo, run } = useSession();
   const { proving } = useMidnightProviders();
   const [step, setStep] = useState<"edit" | "review">("edit");
   const [title, setTitle] = useState("");
@@ -128,7 +128,7 @@ function PostForm() {
   const window_ = preset === "Custom" ? (parseAmount(customHours) ?? 0n) * 3_600n : (PRESETS.find((p) => p.label === preset)?.seconds ?? 0n);
   const postedAt = postTime(Number(now) * 1000);
   const deadline = now + window_;
-  const parsedReward = parseAmount(reward);
+  const { reward: parsedReward, short } = useReward(reward);
 
   let answerError: string | null = null;
   let answerTaken = false;
@@ -143,16 +143,15 @@ function PostForm() {
   const strength = answerStrength(answer);
   const textError = listingError(title, details);
   const termsError = parsedReward === null ? "Enter a whole number" : postError(state, parsedReward, deadline, postedAt);
-  const short = parsedReward !== null && rewardBalance !== null && rewardBalance < parsedReward;
   const ready = !textError && answer.trim() !== "" && !answerError && !answerTaken && !termsError && !short && window_ > 0n;
-  const blocker = textError ?? (answer.trim() === "" ? "Enter the answer" : (answerError ?? (answerTaken ? "Another bounty on this board has the same answer" : termsError ? termsText(termsError, state.minReward, state.minWindow) : short ? "Your wallet doesn't hold enough TEST" : null)));
+  const blocker = textError ?? (answer.trim() === "" ? "Enter the answer" : (answerError ?? (answerTaken ? "Another bounty on this board has the same answer" : termsError ? termsText(termsError, state.minReward, state.minWindow) : short ? NOT_ENOUGH : null)));
 
   const post = async () => {
-    if (!contract || !providers || !address || !colorHex || parsedReward === null) return;
+    if (!contract || !providers || !address || parsedReward === null) return;
     const out = await run(
       "Posting bounty",
       cleanTitle(title),
-      () => postNewBounty(contract, providers, address, { title, details, answer, reward: parsedReward, deadline, postedAt, colorHex }),
+      async () => postNewBounty(contract, providers, address, { title, details, answer, reward: parsedReward, deadline, postedAt, refundTo: await payTo() }),
       { href: (r) => href({ name: "bounty", address, id: toHex(r.id) }) },
     );
     if (out) {
@@ -168,15 +167,15 @@ function PostForm() {
         <Panel className="flex flex-col gap-3 p-5">
           <span className="text-[13px] font-medium text-muted">You are posting</span>
           <span className="text-lg leading-snug font-semibold break-words">{shownTitle}</span>
-          <Amount value={parsedReward !== null ? amount(parsedReward) : "–"} className="text-3xl" />
+          <Amount value={parsedReward !== null ? night(parsedReward) : "–"} className="text-3xl" />
           <span className="text-sm text-muted">
-            Held by the contract until someone solves it, or comes back to you after the deadline{window_ > 0n ? `, in ${span(window_)}` : ""}.
+            Held by the contract until someone solves it. If nobody does before the deadline{window_ > 0n ? ` (in ${span(window_)})` : ""}, you can refund it to your wallet.
           </span>
         </Panel>
         <Visibility
-          pub="Title, question, reward, deadline, and a hash of the answer"
+          pub="Title, question, deadline, a hash of the answer, the reward, and your wallet address"
           privLabel="Stays with you"
-          priv="The answer, your wallet, and the key that decrypts what solvers send"
+          priv="The answer, and the key that decrypts what solvers send"
         />
       </aside>
 
@@ -221,21 +220,7 @@ function PostForm() {
                 </button>
               </div>
             </Field>
-            <Field
-              id="reward"
-              label="Reward"
-              aside={short ? <MintButton /> : undefined}
-              hint={
-                <span className="text-[13px] text-muted">
-                  {rewardBalance !== null ? `You hold ${amount(rewardBalance)} TEST. ` : ""}The wallet takes the reward from these when you sign. At least {amount(state.minReward)}.
-                </span>
-              }
-            >
-              <div className="flex h-11 items-center rounded-lg border border-line-strong bg-surface pr-3 transition-[border-color,box-shadow] focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/15 hover:border-line-hover">
-                <input id="reward" inputMode="numeric" value={reward} onChange={(e) => setReward(e.target.value)} className="h-full min-w-0 flex-1 border-0 bg-transparent px-3 tabular text-fg outline-none" />
-                <span className="text-sm text-muted">TEST</span>
-              </div>
-            </Field>
+            <RewardField value={reward} onChange={setReward} min={state.minReward} />
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className="mb-2 text-sm font-medium">Deadline</legend>
               <div role="group" className="flex gap-0.5 rounded-lg bg-chip p-0.5">
@@ -258,7 +243,7 @@ function PostForm() {
                 </label>
               )}
               <span className="text-[13px] text-muted">
-                This board needs at least {span(state.minWindow)}. After the deadline nobody can solve it, and you can take the reward back.
+                This board needs at least {span(state.minWindow)}. After the deadline nobody can solve it, and you can refund the reward.
               </span>
             </fieldset>
             <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line pt-5">
@@ -284,7 +269,7 @@ function PostForm() {
                 [
                   ["Title", shownTitle],
                   ["Question", details.trim()],
-                  ["Reward", `${parsedReward !== null ? amount(parsedReward) : "–"} TEST`],
+                  ["Reward", `${parsedReward !== null ? night(parsedReward) : "–"} NIGHT`],
                   ["Deadline", `In ${span(window_)}`],
                   ["Answer", "Only its hash is published"],
                 ] as const
@@ -295,19 +280,16 @@ function PostForm() {
                 </div>
               ))}
             </dl>
-            <Panel tone="warn" className="px-5 py-4 text-sm text-fg-2">
-              The title and question are public forever. Leave out anything that could identify you or link this bounty to others you
-              post.
-            </Panel>
+            <PublicPost />
             {proving.mode === "wallet" && (
-              <p className="m-0 text-sm text-warn">Your wallet is set to make the proof, so it sees this bounty's key and your identity secret.</p>
+              <p className="m-0 text-sm text-warn">Your wallet is set to make the proof, so it sees this bounty's key and the secret that marks it as yours.</p>
             )}
             <div className="flex flex-wrap justify-end gap-3 border-t border-line pt-5">
               <Button variant="ghost" size="lg" onClick={() => setStep("edit")} disabled={busy !== null}>
                 Edit
               </Button>
               <Button size="lg" disabled={!ready || busy !== null || !contract} busy={busy === "Posting bounty"} onClick={() => void post()}>
-                Sign and post
+                Approve and post
               </Button>
             </div>
           </section>
@@ -319,6 +301,6 @@ function PostForm() {
 
 function termsText(err: string, minReward: bigint, minWindow: bigint): string {
   if (err === "Deadline is too soon") return `The deadline has to be at least ${span(minWindow)} away`;
-  if (err === "Reward is below the minimum") return `The reward has to be at least ${amount(minReward)}`;
+  if (err === "Reward is below the minimum") return `The reward has to be at least ${night(minReward)} NIGHT`;
   return err;
 }

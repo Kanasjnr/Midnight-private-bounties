@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { errorMessage } from "@/lib/errors";
-import { TOKEN_ZK_ASSETS_PATH } from "@/midnight/private-bounties-api";
 import { useMidnightProviders } from "@/providers/midnight-providers";
 import { dateTime, networkName, short } from "~/lib/format";
 import {
@@ -30,7 +29,7 @@ export function BackupPage() {
       <header className="flex flex-col gap-2">
         <h1 className="m-0 text-[36px] leading-tight font-semibold tracking-[-0.02em]">Keys and backup</h1>
         <p className="m-0 text-muted">
-          This browser holds the keys that read your answers, claim refunds and get you paid. They never leave it, and nobody can
+          This browser holds the keys that read your answers and prove that work you did is yours. They never leave it, and nobody can
           recover them for you, so keep a backup somewhere safe.
         </p>
       </header>
@@ -53,7 +52,7 @@ export function BackupPage() {
 
 /** A dedicated store handle, since midnight-js scopes a handle by the last contract address set on it. */
 async function store(providersFor: NonNullable<ReturnType<typeof useMidnightProviders>["providersFor"]>) {
-  const p = await providersFor(TOKEN_ZK_ASSETS_PATH);
+  const p = await providersFor("managed/bounty_preimage");
   return p.privateStateProvider;
 }
 
@@ -69,7 +68,7 @@ function saveFile(name: string, text: string) {
 function MakeBackup() {
   const { networkId } = useWallet();
   const { providersFor } = useMidnightProviders();
-  const { board, token, backup } = useSession();
+  const { board, backup } = useSession();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -78,7 +77,7 @@ function MakeBackup() {
     setBusy(true);
     setError(null);
     try {
-      const b = await makeBackup(await store(providersFor), networkId, board, token.address);
+      const b = await makeBackup(await store(providersFor), networkId, board);
       saveFile(backupFileName(b), JSON.stringify(b, null, 2));
       backup.mark(Object.keys(b.states));
     } catch (err: unknown) {
@@ -124,7 +123,7 @@ function MakeBackup() {
 function RestoreBackup() {
   const { networkId } = useWallet();
   const { providersFor } = useMidnightProviders();
-  const { deployment, openBoard, token } = useSession();
+  const { deployment, openBoard } = useSession();
   // A running transaction uses the keys a restore would replace.
   const running = useTx().entries.some((e) => e.state === "running");
   const [file, setFile] = useState<Backup | null>(null);
@@ -152,7 +151,6 @@ function RestoreBackup() {
 
   /** Joins the backup's contracts again, which reads the restored keys. */
   const rejoin = (b: Backup) => {
-    if (b.token) token.remember(b.token);
     openBoard(b.board);
   };
 

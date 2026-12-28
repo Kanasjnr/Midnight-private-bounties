@@ -15,6 +15,7 @@ export function view(over: Partial<BountyView> = {}): BountyView {
     postedAt: 1_000n,
     target: BigInt(i),
     reward: 100n,
+    refundTo: new Uint8Array(32).fill(0xb1),
     mine: false,
     ...over,
   };

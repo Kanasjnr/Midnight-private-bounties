@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { BoardItem } from "~/lib/items";
-import { amount, ago } from "~/lib/format";
+import { night, ago } from "~/lib/format";
 import { cleanTitle } from "~/lib/sanitize";
 import { Countdown } from "~/components/countdown";
 import { Chip, cx, StatusText } from "~/components/ui";
@@ -45,11 +45,11 @@ export function BountyTable({
               <span className="truncate text-sm text-muted">
                 <span className="font-medium text-fg-2">{b.kind === "work" ? "Reviewed" : "Verified"}</span> <span className="text-faint">· {b.sub}</span>
                 {b.postedAt !== null && <span className="text-faint"> · posted {ago(b.postedAt, now)}</span>}
-                <span className="text-fg-2 sm:hidden"> · {b.reward !== null ? `${amount(b.reward)} TEST` : ""}</span>
+                <span className="text-fg-2 sm:hidden"> · {b.reward !== null ? `${night(b.reward)} NIGHT` : ""}</span>
               </span>
             </span>
             <span className="hidden text-right text-[15px] font-medium whitespace-nowrap tabular sm:block">
-              {b.reward !== null ? amount(b.reward) : "–"} <span className="text-xs text-faint">TEST</span>
+              {b.reward !== null ? night(b.reward) : "–"} <span className="text-xs text-faint">NIGHT</span>
             </span>
             <span className={cx("hidden text-sm sm:block", soon ? "text-warn" : "text-fg-2")}>
               {"to" in b.clock ? <Countdown deadline={b.clock.to} before={b.clock.before} after={b.clock.after} /> : b.clock.text}
