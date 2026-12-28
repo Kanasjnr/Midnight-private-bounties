@@ -41,12 +41,12 @@ read in `midnight-ledger` at `ledger-9.1.0.2`, and the fix tried with real proof
   the compute limit and 1,934 more bytes. Entries whose IDs were searched for, to land next to the target, reached 1,629
   more bytes after six steps; each step takes 16 times the searching of the one before.
 - **Cost:** the fee follows the declared limit. On a local devnet a submission paid 0.26 DUST with the usual limit, 1.05
-  with this one, and 2.27 with the resend's.
+  with this one, and 2.27 with the resend's. On Preprod the first tries cost 2.2 to 2.7.
 - **What's left:** the contract can't set the limit, so another client has to do this itself. A poster who has searched
   for IDs well in advance might still stop a first try, but the resend leaves more room than that search is likely to fill.
 - **Tests:** `room.sim.test.ts` adds 30 entries against each call in all four contracts: the usual limit fails and this one
   never does. D7 in `bounty_preimage.test.ts` does it for `submit` on a network with real proofs, and passed on a local devnet.
-  `commit` and `collect` with the raised limit have only been tested in memory.
+  It passed on Preview too. `commit` and `collect` with the raised limit landed on Preprod, sent from the app with 1AM.
 
 ## M1 and the Lows
 
@@ -60,4 +60,4 @@ read in `midnight-ledger` at `ledger-9.1.0.2`, and the fix tried with real proof
 
 - **An encryption scalar of zero:** the contracts accept it. Only a modified client would send one, and it exposes only
   that solver's own answer. Rejecting it means new contracts, so it can wait for the next change to them.
-- **1AM:** none of this has been tried with a real wallet. 1AM may go on counting a dropped transaction as pending.
+- **A resend with 1AM:** it may go on counting a dropped transaction as pending. The usual calls worked with it on Preprod.

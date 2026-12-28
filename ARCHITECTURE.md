@@ -990,8 +990,12 @@ withdrawal to every bounty.
 | A post that fails on chain doesn't cost the reward | The same suites. Only the DUST fee is spent, but the wallet can hold the NIGHT back for a few minutes or more before it's ready to spend again |
 | A poster can't stop a submission with room in its limit | D7 on the local devnet: two posts landed while each submission was held back. The one with the usual limit was refused, and the one with room paid the solver |
 
-Except for D7, the network suites ran before the fixes from the fourth and fifth audits, which change the app and its
-helpers, not the contracts.
+All four network suites, D7 among them, then passed on Preview on 2026-12-28 with the fixes from the fourth and fifth
+audits ([run](https://github.com/Kanasjnr/Midnight-private-bounties/actions/runs/52289237089)).
 
-🔬 Open: the same paths with 1AM on Preview, among them a resend (1AM may go on counting a dropped transaction as pending), and whether posting all of a wallet's NIGHT leaves enough DUST for
-its next transaction.
+**With 1AM on Preprod (2026-12-28):** a verified answer was posted, committed to and paid, and reviewed work was posted,
+assigned, submitted, accepted and claimed. The calls with room in their limit cost 2.24 DUST (`commit`), 2.74 and 2.57
+(`submit`) and 2.70 (`collect`); the others cost 0.26 to 0.97.
+
+🔬 Open with 1AM: a refund, factor and signed-record bounties, a resend (1AM may go on counting a dropped transaction as
+pending), and whether posting all of a wallet's NIGHT leaves enough DUST for its next transaction.
