@@ -201,16 +201,20 @@ export class Sim<C extends SimContract<PS>, PS, L> {
    * Prices a transcript against the current state, the way a real call is
    * priced when it's made: its cost there, plus the ledger's allowance.
    * Returns a check that throws if it costs more than that on a later state.
+   * `limit` changes the declared limit first, as room.ts does.
    */
-  priced(program: Op<AlignedValue>[]): (state: ChargedState) => void {
+  priced(program: Op<AlignedValue>[], limit: (gas: v9.RunningCost) => v9.RunningCost = (gas) => gas): (state: ChargedState) => void {
+    // The block it was made in: later calls here may name other times.
+    const { block } = this.lastContext!.callContext.currentQueryContext;
     const at = (state: ChargedState) => {
       const context = new v9.QueryContext(new v9.ChargedState(v9.StateValue.decode(state.state.encode())), this.address);
-      context.block = this.lastContext!.callContext.currentQueryContext.block;
+      context.block = block;
       return context;
     };
     const call = new v9.PreTranscript(at(this.state), program);
     const [parts] = v9.partitionTranscripts([call], v9.LedgerParameters.initialParameters());
-    const transcript = parts![0] ?? parts![1]!;
+    const made = parts![0] ?? parts![1]!;
+    const transcript = { ...made, gas: limit(made.gas) };
     return (state) => void at(state).runTranscript(transcript, v9.CostModel.initialCostModel());
   }
 

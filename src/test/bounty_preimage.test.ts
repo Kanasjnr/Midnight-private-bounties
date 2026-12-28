@@ -11,6 +11,8 @@
 //       refund and the poster gets the reward back.
 //   D5  A submit started before the deadline but landing after it is rejected
 //       whole: the bounty stays open and nobody is paid.
+//   D7  Posts landing while a submit is on its way get it refused with the usual
+//       cost limit, but not when it left room in the limit (contract/room.ts).
 //
 // The poster derives a separate encryption key for every bounty (keys.ts).
 
@@ -40,6 +42,7 @@ import { bountyWitnesses, createBountyPrivateState, randomScalar, NO_ANSWER } fr
 import { posterKeyFor } from '../../contract/keys.js';
 import { retryRefused } from '../../contract/retry.js';
 import { assertSafeBoard, deployImmutable } from '../../contract/deploy.js';
+import { withRoom } from '../../contract/room.js';
 
 globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
 
@@ -326,5 +329,59 @@ describe(`bounty_preimage on ${config.networkId}`, () => {
     logger.info(`D6: ready to spend ${await nightBalance(alice.wallet)} of ${before}`);
     expect(await held()).toEqual(heldBefore);
     expect((await query()).bounties.member(id)).toBe(false);
+  }, LONG);
+
+  it("D7: a poster's posts stop a submit with the usual limit, but not one with room in it", async () => {
+    // A small board of its own: there, a couple of posts are enough.
+    const main = address;
+    const board = await deployImmutable(alice.prov, {
+      compiledContract: CompiledBountyPreimageContract,
+      privateStateId: alice.psId,
+      initialPrivateState: createBountyPrivateState(alice.sk),
+      args: [MIN_REWARD, MIN_WINDOW, COMMIT_DELAY],
+    });
+    address = board.deployTxData.public.contractAddress;
+    try {
+      const answer = randomAnswer();
+      const { id } = await post(newId(), answer, nowSec() + 7200, 'D7 postBounty');
+      const usableAt = await commit(bob, id, answer, 'D7');
+      const to = addressOf(bob.wallet);
+      /** Runs `submit` with its proved transaction held back while Alice posts twice. */
+      const overtaken = async (submit: (p: Party) => Promise<any>) => {
+        let proved!: () => void;
+        let letGo!: () => void;
+        const ready = new Promise<void>((r) => (proved = r));
+        const go = new Promise<void>((r) => (letGo = r));
+        const { midnightProvider } = bob.prov;
+        const submitTx: typeof midnightProvider.submitTx = async (tx) => {
+          proved();
+          await go;
+          return midnightProvider.submitTx(tx);
+        };
+        const out = submit({ ...bob, prov: { ...bob.prov, midnightProvider: { ...midnightProvider, submitTx } } }).catch((e: unknown) => e);
+        await Promise.race([ready, out]);
+        for (let i = 0; i < 2; i++) await post(newId(), randomAnswer(), nowSec() + 3600, `D7 filler ${i + 1}`);
+        letGo();
+        return out;
+      };
+
+      const usual = await overtaken((p) => call(p, 'D7 usual submit', 'submit', [id, to, usableAt], answer));
+      expect(errText(usual)).toMatch(/rejected the transaction/);
+      expect((await query()).bounties.lookup(id).status).toEqual(Status.OPEN);
+
+      const before = await balance(bob);
+      const landed = await overtaken((p) => {
+        const target = { compiledContract: CompiledBountyPreimageContract, contractAddress: address, privateStateId: p.psId };
+        const contract = withRoom({ callTx: {} as Record<string, (...args: unknown[]) => Promise<any>> }, p.prov, target, ['submit']);
+        return contract.callTx['submit']!(id, to, usableAt);
+      });
+      expect(errText(landed)).not.toMatch(/rejected|recorded on chain/);
+      expect(landed.public.status).toEqual('SucceedEntirely');
+      logger.info(`D7: landed with room, fees ${JSON.stringify(landed.public.fees, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}` : v))}`);
+      expect((await query()).bounties.lookup(id).status).toEqual(Status.SOLVED);
+      expect(await settledNight(bob.wallet, before + REWARD)).toEqual(before + REWARD);
+    } finally {
+      address = main;
+    }
   }, LONG);
 });

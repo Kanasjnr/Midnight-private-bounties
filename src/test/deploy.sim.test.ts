@@ -107,6 +107,7 @@ describe('boards nobody can change (review F1)', () => {
   describe('a deploy that landed', () => {
     const saved = new Map<string, unknown>();
     const providers = {
+      midnightProvider: { submitTx: async () => 'tx' },
       config: { networkId: NETWORK },
       privateStateProvider: { forContract: (a: string) => ({ set: async (id: string, ps: unknown) => void saved.set(`${a}/${id}`, ps) }) },
     };
@@ -139,6 +140,19 @@ describe('boards nobody can change (review F1)', () => {
       const [where] = [...saved.keys()];
       expect(saved.get(where!)).toBe('secret');
       expect((await failed as Error).message).toContain(`live at ${where!.split('/')[0]}`);
+    });
+
+    it("gives the address and keeps the keys when it was sent but hasn't shown up, and neither when it wasn't sent", async () => {
+      vi.mocked(submitTx).mockImplementationOnce((async (p: typeof providers) => {
+        await p.midnightProvider.submitTx();
+        throw new Error('nothing yet');
+      }) as never);
+      const failed = (await deployImmutable(providers, options).catch((e: Error) => e)) as Error;
+      const [where] = [...saved.keys()];
+      expect(saved.get(where!)).toBe('secret');
+      expect(failed.message).toContain(`try opening it in a few minutes: ${where!.split('/')[0]}`);
+      vi.mocked(submitTx).mockRejectedValueOnce(new Error('User rejected'));
+      await expect(deployImmutable(providers, options)).rejects.toThrow('User rejected');
     });
   });
 });
